@@ -22,6 +22,7 @@ import type { SessionStore } from '../../session/store.ts'
 import { discoverSkills } from '../../skills/skills.ts'
 import type { SubagentRuntime } from '../../subagents/runtime.ts'
 import type { ServerApprovalBridge } from '../approval-bridge.ts'
+import type { ServerAskBridge } from '../ask-bridge.ts'
 import { followPoll, followSse } from '../events.ts'
 import {
   apiError,
@@ -47,6 +48,7 @@ export interface SessionsApiContext {
   goalStore: GoalStore
   fileHistory: FileHistoryStore
   approvalChannel: ServerApprovalBridge | undefined
+  askChannel: ServerAskBridge | undefined
   goalRuntime: GoalRuntime
   config: () => AppConfig
   broadcast: (event: { type: string; [key: string]: unknown }) => void
@@ -73,6 +75,7 @@ export async function handleSessionsApi(
     goalStore,
     fileHistory,
     approvalChannel,
+    askChannel,
     goalRuntime,
     config,
     broadcast,
@@ -201,7 +204,7 @@ export async function handleSessionsApi(
         driver.forgetCacheWarm(sessionId)
         store.flush(sessionId)
         store.delete(sessionId)
-        fileHistory.forget(sessionId)
+        fileHistory.deleteSession(sessionId)
         if (projects.detachSession(sessionId)) projects.save()
         broadcast({ type: 'sessions-updated' })
         json(res, 200, { ok: true })
@@ -354,6 +357,22 @@ export async function handleSessionsApi(
         return
       }
       if (rest.startsWith('/asks/') && method === 'POST') {
+        const requestId = rest.slice('/asks/'.length)
+        if (requestId === '') {
+          apiError(res, 400, 'ask/bad-request', '缺少 request id')
+          return
+        }
+        const body = await readJson(req)
+        // The UI sends {answers}|{answers, cancel}. Cancelling settles as
+        // `cancelled`; answering settles as `answered` with validated answers.
+        const settled =
+          body.cancel === true
+            ? askChannel?.cancel(sessionId, requestId)
+            : askChannel?.answer(sessionId, requestId, body.answers)
+        if (!settled) {
+          apiError(res, 404, 'ask/not-found', '该提问不存在、已结算,或不属于本会话')
+          return
+        }
         json(res, 200, { ok: true })
         return
       }
@@ -530,6 +549,9 @@ export async function handleSessionsApi(
         const header = store.header(sessionId)!
         let changedFiles: string[]
         try {
+          // A running child writes into the same project; stop it before the
+          // restore, otherwise it can immediately overwrite the restored bytes.
+          subagents.cancelRunning(sessionId)
           // Files first: if restoring fails the conversation log is untouched.
           changedFiles = fileHistory.rewind(sessionId, rootsOfHeader(header), toSeq)
         } catch (error) {

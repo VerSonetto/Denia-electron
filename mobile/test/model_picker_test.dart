@@ -23,7 +23,16 @@ const _catalog = ModelCatalog(
   ],
 );
 
-Widget _host(void Function(ModelChoice? result) onResult) {
+Widget _host(
+  void Function(ModelChoice? result) onResult, {
+  ModelCatalog? catalog = _catalog,
+  ModelCatalogLoader? loader,
+  ModelChoice? current = const ModelChoice(
+    provider: 'aicat',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'medium',
+  ),
+}) {
   return MaterialApp(
     theme: DeniaTheme.light(),
     home: Builder(
@@ -34,12 +43,9 @@ Widget _host(void Function(ModelChoice? result) onResult) {
               onResult(
                 await showModelPicker(
                   context: context,
-                  catalog: _catalog,
-                  current: const ModelChoice(
-                    provider: 'aicat',
-                    model: 'gpt-6.2-sol',
-                    reasoningEffort: 'medium',
-                  ),
+                  catalog: catalog,
+                  current: current,
+                  loader: loader,
                 ),
               );
             },
@@ -93,5 +99,55 @@ void main() {
     expect(result?.provider, 'magpie');
     expect(result?.model, 'devin/swe-2-flash');
     expect(result?.reasoningEffort, isNull);
+  });
+
+  testWidgets('promotes a current provider that is not first', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(412, 915));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _host(
+        (_) {},
+        current: const ModelChoice(
+          provider: 'magpie',
+          model: 'devin/swe-2-flash',
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('devin/swe-2-flash (devin)'), findsOneWidget);
+    expect(find.text('gpt-6.2-sol'), findsOneWidget);
+  });
+
+  testWidgets('shows a retryable error instead of a blank sheet', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(412, 915));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var attempts = 0;
+    Future<({ModelCatalog? catalog, String? error})> load({
+      bool force = false,
+    }) async {
+      attempts += 1;
+      if (attempts == 1) {
+        return (catalog: null, error: '网络暂时不可用');
+      }
+      return (catalog: _catalog, error: null);
+    }
+
+    await tester.pumpWidget(_host((_) {}, catalog: null, loader: load));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('模型目录加载失败'), findsOneWidget);
+    expect(find.text('网络暂时不可用'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('gpt-6.2-sol'), findsOneWidget);
+    expect(attempts, 2);
   });
 }

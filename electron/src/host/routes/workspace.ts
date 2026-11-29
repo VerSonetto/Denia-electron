@@ -101,7 +101,7 @@ export async function handleWorkspaceApi(
       ctx.driver.forgetCacheWarm(sessionId)
       ctx.store.flush(sessionId)
       ctx.store.delete(sessionId)
-      ctx.fileHistory.forget(sessionId)
+      ctx.fileHistory.deleteSession(sessionId)
     }
     ctx.projects.remove(id)
     ctx.broadcast({ type: 'sessions-updated' })

@@ -7,8 +7,9 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
 import type { IncomingMessage } from 'node:http'
-import type { Duplex } from 'node:stream'
+import { Readable, type Duplex } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createGzip } from 'node:zlib'
 
 import { WebSocket, WebSocketServer } from 'ws'
 
@@ -69,6 +70,46 @@ const safeSend = (ws: WebSocket, data: Buffer | string, isBinary = true): boolea
   } catch {
     return false
   }
+}
+
+// Half-open host sockets otherwise wait for TCP keepalive; ping/pong turns a
+// dead relay process or a suspended laptop into a close within one interval.
+const HEARTBEAT_MS = 20_000
+const armHeartbeat = (ws: WebSocket): void => {
+  let alive = true
+  const timer = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) return
+    if (!alive) {
+      ws.terminate()
+      return
+    }
+    alive = false
+    try {
+      ws.ping()
+    } catch {
+      ws.terminate()
+    }
+  }, HEARTBEAT_MS)
+  timer.unref?.()
+  ws.on('pong', () => {
+    alive = true
+  })
+  ws.on('message', () => {
+    alive = true
+  })
+  ws.on('close', () => clearInterval(timer))
+}
+
+// JSON and text responses are the bulk of a remote session page. The relay
+// already encrypts them, but cellular uplinks still pay for every byte, so
+// compress before framing. SSE is excluded: gzip buffers and would destroy
+// first-frame latency.
+const COMPRESSIBLE = (contentType: string): boolean => {
+  const type = contentType.toLowerCase()
+  return (
+    type.startsWith('application/json') ||
+    (type.startsWith('text/') && !type.startsWith('text/event-stream'))
+  )
 }
 
 // —— relay server ——
@@ -519,6 +560,7 @@ class TunnelDispatcher {
     if (!stream || !stream.request || stream.started) return
     stream.started = true
     const request = stream.request
+    const acceptsGzip = /\bgzip\b/i.test(request.headers['accept-encoding'] ?? '')
     const headers: Record<string, string> = {}
     for (const [name, value] of Object.entries(request.headers)) {
       if (typeof value !== 'string') continue
@@ -560,6 +602,19 @@ class TunnelDispatcher {
       if (STRIPPED_RESPONSE_HEADERS.has(name.toLowerCase())) continue
       responseHeaders[name.toLowerCase()] = value
     }
+    const contentType = responseHeaders['content-type'] ?? ''
+    const compress =
+      acceptsGzip &&
+      response.status !== 204 &&
+      response.status !== 304 &&
+      responseHeaders['content-encoding'] === undefined &&
+      COMPRESSIBLE(contentType)
+    if (compress) {
+      responseHeaders['content-encoding'] = 'gzip'
+      delete responseHeaders['content-length']
+      const vary = responseHeaders.vary
+      responseHeaders.vary = vary ? `${vary}, accept-encoding` : 'accept-encoding'
+    }
     await this.send(
       encodeTunnelFrame(
         TunnelFrameType.HttpResponse,
@@ -569,21 +624,41 @@ class TunnelDispatcher {
     )
 
     if (response.body) {
-      const reader = response.body.getReader()
       try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (this.streams.get(streamId) !== stream) break
-          for (let offset = 0; offset < value.length; offset += MAX_TUNNEL_PAYLOAD_BYTES) {
-            const chunk = value.subarray(offset, offset + MAX_TUNNEL_PAYLOAD_BYTES)
-            await this.send(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, chunk))
+        if (compress) {
+          const source = Readable.fromWeb(response.body as never)
+          const gzip = createGzip({ level: 4 })
+          source.on('error', (error) => gzip.destroy(error))
+          source.pipe(gzip)
+          for await (const value of gzip) {
+            if (this.streams.get(streamId) !== stream) {
+              gzip.destroy()
+              break
+            }
+            for (let offset = 0; offset < value.length; offset += MAX_TUNNEL_PAYLOAD_BYTES) {
+              const chunk = value.subarray(offset, offset + MAX_TUNNEL_PAYLOAD_BYTES)
+              await this.send(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, chunk))
+            }
+          }
+          source.destroy()
+        } else {
+          const reader = response.body.getReader()
+          try {
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (this.streams.get(streamId) !== stream) break
+              for (let offset = 0; offset < value.length; offset += MAX_TUNNEL_PAYLOAD_BYTES) {
+                const chunk = value.subarray(offset, offset + MAX_TUNNEL_PAYLOAD_BYTES)
+                await this.send(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, chunk))
+              }
+            }
+          } finally {
+            reader.releaseLock()
           }
         }
       } catch {
         // Aborted or transport gone; the client already sees a failed stream.
-      } finally {
-        reader.releaseLock()
       }
     }
     if (this.streams.get(streamId) === stream) {
@@ -679,6 +754,7 @@ export class RelayHostClient {
     })
     const ws = new WebSocket(this.url('host-control'))
     this.control = ws
+    armHeartbeat(ws)
     let opened = false
     const timer = setTimeout(() => {
       if (!opened) safeClose(ws, 4000, 'control open timeout')
@@ -735,6 +811,7 @@ export class RelayHostClient {
     if (this.stopped || this.data.has(connectionId) || this.pendingClients.has(connectionId)) return
     this.pendingClients.add(connectionId)
     const ws = new WebSocket(this.url('host-data', connectionId))
+    armHeartbeat(ws)
     let opened = false
     const timer = setTimeout(() => {
       if (!opened) safeClose(ws, 4000, 'data open timeout')
@@ -833,7 +910,15 @@ export class RelayHostClient {
   private scheduleReconnect(code: number, reason: string): void {
     if (this.reconnectTimer || this.stopped) return
     this.attempts += 1
-    const wait = code === 4001 ? 60_000 : Math.min(30_000, 1_000 * 2 ** Math.min(this.attempts - 1, 5))
+    const base = Math.min(8_000, 250 * 2 ** Math.min(this.attempts - 1, 5))
+    // A 1 s floor made every desktop wake-up or relay restart a visible stall
+    // for the phone; 250 ms reaches a local relay in the first retry. 4001
+    // means another host process took the room, so back off instead of
+    // fighting over it.
+    const wait =
+      code === 4001
+        ? 60_000
+        : base + Math.floor(Math.random() * Math.min(250, base / 2))
     this.setState({ state: 'error', connectedClients: 0, lastError: reason || `control closed (${code})` })
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null

@@ -108,9 +108,11 @@ function ResolvedCard({
 }
 
 /**
- * 单题编辑器:选项 + 自由填写同区。
- * 选项是「点一下选中」的按钮列(单选即点即选),多选带勾选框;
- * 自由填写不藏在选项末尾的伪选项里,而是独立一行输入框(有选项时也可用)。
+ * 单题编辑器:选项列 + 末尾的「自己填写」。
+ *
+ * 「自己填写」是选项列里的最后一项,与普通选项同权重同外观:点它就地展开输入框
+ * (不跳页、不换菜单),展开后即成为本题的当前答案——单选会清掉其它选择,
+ * 多选则与勾选项并存。有选项时也始终保留这一项:任何预设选项都不该是死路。
  */
 function QuestionBlock({
   question,
@@ -130,8 +132,20 @@ function QuestionBlock({
 }) {
   const options = question.options ?? []
   const multi = question.multiSelect === true
-  const allowCustom = question.allowCustom !== false
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
+  // 输入框只在这道题被点开时出现;有内容后保持展开,免得答案被藏起来。
+  const [editing, setEditing] = useState(draft.custom !== '')
+
+  // 点开「自己填写」:立刻聚焦输入框,并且单选下清空其它选择(自定义即答案)。
+  const openCustom = () => {
+    setEditing(true)
+    onChange({
+      selected: multi ? draft.selected : [],
+      custom: draft.custom,
+      skipped: false,
+    })
+    requestAnimationFrame(() => fieldRef.current?.focus())
+  }
 
   const toggle = (label: string) => {
     if (multi) {
@@ -144,8 +158,11 @@ function QuestionBlock({
     // 单选:再点一次取消,方便改主意(自定义文本随之清空)。
     const selected = draft.selected.includes(label) ? [] : [label]
     onChange({ selected, custom: selected.length > 0 ? '' : draft.custom, skipped: false })
-    // 选中即视为答完本题,自动前进;取消选择不前进(多选无法判定"答完")。
-    if (selected.length > 0) onAdvance()
+    // 选中即视为答完本题:收起输入框(答案已经定了)并自动前进;取消选择不前进。
+    if (selected.length > 0) {
+      setEditing(false)
+      onAdvance()
+    }
   }
 
   const answered = draftAnswered(draft)
@@ -187,8 +204,30 @@ function QuestionBlock({
             </button>
           )
         })}
-        {allowCustom && (
-          <div className="ask-custom">
+        {/* 「自己填写」是选项列的最后一项,且不可关闭:任何预设选项都不该是死路。 */}
+        <div className={`ask-custom${editing ? ' open' : ''}${draft.custom.trim() !== '' ? ' filled' : ''}`}>
+          <button
+            type="button"
+            className="ask-option ask-custom-toggle"
+            role={multi ? 'checkbox' : 'radio'}
+            aria-checked={draft.custom.trim() !== ''}
+            aria-expanded={editing}
+            disabled={disabled}
+            onClick={() => (editing ? fieldRef.current?.focus() : openCustom())}
+          >
+            <span className={`ask-mark ${multi ? 'box' : 'dot'}`} aria-hidden="true" />
+            <span className="ask-option-copy">
+              <span className="ask-option-label">
+                {draft.custom.trim() !== '' ? draft.custom : t('askCustomOption')}
+              </span>
+              {draft.custom.trim() === '' && (
+                <span className="ask-option-desc">
+                  {options.length > 0 ? t('askCustomHint') : t('askCustomOnly')}
+                </span>
+              )}
+            </span>
+          </button>
+          {editing && (
             <textarea
               ref={fieldRef}
               rows={1}
@@ -208,11 +247,13 @@ function QuestionBlock({
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
                   fieldRef.current?.blur()
+                  // 单选:自定义即答案,回车视为答完并前进。
+                  if (!multi && draft.custom.trim() !== '') onAdvance()
                 }
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
       <div className="ask-question-foot">
         <button
@@ -331,10 +372,12 @@ export function AskCard({
 
   return (
     <div className="ask-card" role="group" aria-label={t('askTitle')}>
+      {/* 页眉只留三件必读信息:还有几题、要等多久、能不能退出。
+          进度不再用文字重复一遍——导航点本身就是进度。 */}
       <div className="ask-head">
         <span className="ask-title">{t('askTitle')}</span>
         <span className="ask-progress" title={t('askProgressHint')}>
-          {t('askProgress', { done, total })}
+          {total > 1 ? t('askProgress', { done, total }) : t('askTitleHint')}
         </span>
         <span className={`ask-timer${remaining < 30_000 ? ' urgent' : ''}`}>
           {expired ? t('askExpired') : t('askRemaining', { time: remainingLabel(remaining) })}
@@ -378,32 +421,38 @@ export function AskCard({
           onAdvance={advance}
         />
       </div>
-      {total > 1 && (
-        <div className="ask-pager">
-          <button type="button" disabled={current === 0} onClick={() => goTo(current - 1)}>
-            {t('askPrev')}
-          </button>
-          <span className="ask-page">{t('askPage', { index: current + 1, total })}</span>
-          <button
-            type="button"
-            disabled={current === total - 1}
-            onClick={() => goTo(current + 1)}
-          >
-            {t('askNext')}
-          </button>
-        </div>
-      )}
+      {/* 翻页与提交同处一条底栏:多选题不会自动前进,「下一题」必须够得着;
+          但页码文字已经由导航点表达,这里只留两个方向键。 */}
       <div className="ask-foot">
-        <span className="ask-hint">
-          {ready ? t('askReadyHint') : t('askNotReadyHint', { count: total - done })}
-        </span>
+        {total > 1 && (
+          <div className="ask-pager">
+            <button
+              type="button"
+              aria-label={t('askPrev')}
+              title={t('askPrev')}
+              disabled={current === 0}
+              onClick={() => goTo(current - 1)}
+            >
+              {t('askPrev')}
+            </button>
+            <button
+              type="button"
+              aria-label={t('askNext')}
+              title={t('askNext')}
+              disabled={current === total - 1}
+              onClick={() => goTo(current + 1)}
+            >
+              {t('askNext')}
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className="ask-submit"
           disabled={!ready || expired}
           onClick={submit}
         >
-          {t('askSubmit')}
+          {ready ? t('askSubmit') : t('askSubmitPending', { count: total - done })}
         </button>
       </div>
     </div>

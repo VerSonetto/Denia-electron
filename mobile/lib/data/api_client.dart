@@ -5,6 +5,7 @@ import 'dart:io';
 import '../core/constants.dart';
 import '../core/errors.dart';
 import '../core/json.dart';
+import '../models/context_usage.dart';
 import '../models/session.dart';
 import 'sse.dart';
 
@@ -134,12 +135,13 @@ class DeniaApi {
   Future<SessionEventPoll> pollSessionEvents(
     String sessionId, {
     required int after,
-    int waitSeconds = 0,
+    int waitSeconds = 25,
   }) async {
     final body = await _json(
       'GET',
       '/api/sessions/${Uri.encodeComponent(sessionId)}/follow/poll'
           '?after=$after&wait=$waitSeconds',
+      timeout: Duration(seconds: waitSeconds + 15),
     );
     return SessionEventPoll(
       envelopes: asMapList(body['envelopes']),
@@ -149,11 +151,12 @@ class DeniaApi {
 
   Future<GlobalEventPoll> pollGlobalEvents({
     required int after,
-    int waitSeconds = 0,
+    int waitSeconds = 25,
   }) async {
     final body = await _json(
       'GET',
       '/api/events/poll?after=$after&wait=$waitSeconds',
+      timeout: Duration(seconds: waitSeconds + 15),
     );
     return GlobalEventPoll(
       events: asMapList(body['events']),
@@ -245,6 +248,36 @@ class DeniaApi {
         .toList(growable: false);
   }
 
+  /// Context occupancy for the composer ring.
+  ///
+  /// Returns null when the host has no window or no usage for this session —
+  /// a ring without both numbers would be a decoration, not a reading.
+  /// Ask the host to compact this session now.
+  ///
+  /// The host answers 202 and then runs the summariser in the background;
+  /// the result arrives as a `compaction-summary` (or `compaction-failed`)
+  /// event on the follow stream. So a null return means "accepted", not
+  /// "finished" — the transcript is what reports the outcome.
+  Future<String?> compactSession(String sessionId) async {
+    try {
+      await _json(
+        'POST',
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/compact',
+      );
+      return null;
+    } on ApiException catch (error) {
+      return error.status == 409 ? '本轮还在运行，结束后才能压缩' : error.message;
+    } catch (error) {
+      return describeFailure(error);
+    }
+  }
+  Future<ContextUsage?> contextUsage(String sessionId) async {
+    final body = await _json(
+      'GET',
+      '/api/sessions/${Uri.encodeComponent(sessionId)}/context-breakdown',
+    );
+    return ContextUsage.fromJson(body);
+  }
   Future<ModelCatalog> modelCatalog() async {
     return ModelCatalog.fromJson(await _json('GET', '/api/llm/catalog'));
   }
@@ -295,8 +328,14 @@ class DeniaApi {
 
   // —— request plumbing ——
 
-  Future<JsonMap> _json(String method, String path, {JsonMap? body}) async {
+  Future<JsonMap> _json(
+    String method,
+    String path, {
+    JsonMap? body,
+    Duration? timeout,
+  }) async {
     HttpClientRequest? request;
+    final limit = timeout ?? _responseTimeout;
     try {
       request = await _client
           .openUrl(method, _uri(path))
@@ -306,8 +345,8 @@ class DeniaApi {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close().timeout(_responseTimeout);
-      final text = await utf8.decodeStream(response).timeout(_responseTimeout);
+      final response = await request.close().timeout(limit);
+      final text = await utf8.decodeStream(response).timeout(limit);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw _errorFrom(response, text);
       }

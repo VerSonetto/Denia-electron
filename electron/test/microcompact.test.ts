@@ -8,6 +8,7 @@ import { deriveHistory, deriveSurface } from '../src/agent/history.ts'
 import type { SurfaceItem } from '../src/agent/history.ts'
 import {
   CLEARED_PLACEHOLDER,
+  clearedEvidence,
   defaultMicrocompactSettings,
   planMicrocompact,
 } from '../src/agent/microcompact.ts'
@@ -281,7 +282,7 @@ test('deriveSurface rewrites a tool result in place through replaces', () => {
   })
 })
 
-test('a replacement whose target is gone is appended like a normal result', () => {
+test('a replacement whose target is gone cannot create a second tool result', () => {
   const events = [
     envelope(1, {
       type: 'tool-result',
@@ -304,8 +305,58 @@ test('a replacement whose target is gone is appended like a normal result', () =
   const surface = deriveSurface(events)
   assert.deepEqual(
     surface.map((item) => item.seq),
-    [1, 2],
+    [1],
+    'a replaces event updates an existing tool result or does nothing',
   )
+})
+
+test('a replacement cannot overwrite a summary at the old result seq', () => {
+  const events: Envelope[] = [
+    ...rounds(1, 'hidden'),
+    envelope(3, { type: 'user-message', text: 'kept task', injected: false }),
+    envelope(4, { type: 'compaction-summary', turn: 1, step: 0, summary: 'previous result was summarized', replaces_from: 1, replaces_to: 2, keep_from: 3 }),
+    envelope(5, { type: 'tool-result', turn: 1, step: 2, call_id: 'call_0', content: 'late rewrite', is_error: false, replaces: 2 }),
+  ]
+  assert.deepEqual(deriveHistory(events), [
+    { role: 'user', content: 'previous result was summarized' },
+    { role: 'user', content: 'kept task' },
+  ])
+})
+
+test('microcompaction budgets the actual status and artifact pointer, not an empty placeholder', () => {
+  const events = rounds(2, 'x'.repeat(2000), 'bash')
+  const result = events[1]!
+  assert.equal(result.type, 'tool-result')
+  if (result.type !== 'tool-result') assert.fail('missing result')
+  result.meta = { exit_code: 2, end_reason: 'completed', evidence_complete: true, outputArtifact: { output_id: 'failure-log' } }
+  const items = deriveSurface(events)
+  const note = clearedEvidence(items[1]!)
+  assert.match(note, /退出码: 2/)
+  assert.match(note, /output_id="failure-log"/)
+  const savings = 500 - Math.ceil([...note].length / 4)
+  const settings = { ...oneClearableGroup(), minSavings: savings }
+  const plan = planMicrocompact(items, settings, 999, undefined, undefined)
+  assert.equal(plan.kind === 'applied' && plan.estimatedSavings, savings)
+  assert.deepEqual(planMicrocompact(items, { ...settings, minSavings: savings + 1 }, 999, undefined, undefined), { kind: 'skipped', reason: 'below_min_savings' })
+  result.meta = { exit_code: null, evidence_complete: false, end_reason: 'backgrounded', job_id: 'job-12', outputArtifact: { output_id: '../other-session' } }
+  assert.equal(clearedEvidence(deriveSurface(events)[1]!), `${CLEARED_PLACEHOLDER} 结果未完整；已转后台 job-12`)
+})
+
+test('an archived write cannot hide a later read with the same protocol call id', () => {
+  const events = rounds(2, 'evidence')
+  const assistant = events[0]!
+  const nextAssistant = events[2]!
+  const nextResult = events[3]!
+  if (assistant.type !== 'assistant-message' || nextAssistant.type !== 'assistant-message' || nextResult.type !== 'tool-result') assert.fail('missing step')
+  assistant.blocks = [{ type: 'tool-call', id: 'reused', name: 'write_file', arguments: '{}' }]
+  const firstResult = events[1]!
+  if (firstResult.type !== 'tool-result') assert.fail('missing write result')
+  firstResult.call_id = nextResult.call_id = 'reused'
+  nextAssistant.blocks = [{ type: 'tool-call', id: 'reused', name: 'read_file', arguments: '{}' }]
+  events.push(envelope(5, { type: 'args-cleared', turn: 1, step: 1, call_id: 'reused', placeholder: 'write archived' }))
+  const history = deriveHistory(events)
+  assert.deepEqual(history.flatMap((m) => m.toolCalls?.map((c) => c.name) ?? []), ['read_file'])
+  assert.deepEqual(history.filter((m) => m.role === 'tool'), [{ role: 'tool', toolCallId: 'reused', content: 'evidence' }])
 })
 
 test('surface items carry the injection channel and tool-result error flag', () => {

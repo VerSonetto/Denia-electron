@@ -1,6 +1,7 @@
 // Built-in tool registry.
 
 import type { ToolSchema } from '../core/wire.ts'
+import { AskTool } from './ask.ts'
 import { BashTool } from './bash.ts'
 import { fileTools } from './files.ts'
 import { ExitPlanTool } from './plan.ts'
@@ -35,6 +36,7 @@ export class ToolRegistry {
   static builtin(): ToolRegistry {
     return new ToolRegistry([
       BashTool,
+      AskTool,
       ...fileTools,
       ...searchTools,
       ReadToolOutputTool,

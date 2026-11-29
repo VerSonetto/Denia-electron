@@ -5,6 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { gunzipSync } from 'node:zlib'
 
 import { WebSocket } from 'ws'
 
@@ -94,7 +95,12 @@ const openClient = async (relayUrl: string, serverId: string, hostPublicJwk: Rel
   return { ws, encrypt: encrypt!, decrypt: decrypt!, responses }
 }
 
-const sendRequest = async (channel: ClientChannel, streamId: number, pathname: string) => {
+const sendRequest = async (
+  channel: ClientChannel,
+  streamId: number,
+  pathname: string,
+  extraHeaders: Record<string, string> = {},
+) => {
   channel.responses.set(streamId, { status: 0, headers: {}, body: [], ended: false })
   channel.ws.send(channel.encrypt.encrypt(encodeTunnelFrame(
     TunnelFrameType.HttpRequest,
@@ -103,7 +109,11 @@ const sendRequest = async (channel: ClientChannel, streamId: number, pathname: s
       method: 'GET',
       path: pathname,
       query: '',
-      headers: { authorization: 'Bearer test', accept: 'application/json' },
+      headers: {
+        authorization: 'Bearer test',
+        accept: 'application/json',
+        ...extraHeaders,
+      },
       hasBody: false,
     }),
   )), { binary: true })
@@ -119,6 +129,15 @@ test('relay forwards HTTP and streams SSE through E2EE', async () => {
     if (req.url === '/api/remote/status') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ok: true, via: 'relay' }))
+      return
+    }
+    if (req.url === '/api/json') {
+      const payload = JSON.stringify({ text: 'compressible '.repeat(4_000) })
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': Buffer.byteLength(payload),
+      })
+      res.end(payload)
       return
     }
     if (req.url === '/api/sse') {
@@ -161,13 +180,26 @@ test('relay forwards HTTP and streams SSE through E2EE', async () => {
   await until(() => channel.responses.get(1)?.ended === true)
   const response = channel.responses.get(1)!
   assert.equal(response.status, 200)
+  assert.equal(response.headers['content-encoding'], undefined)
   assert.deepEqual(JSON.parse(Buffer.concat(response.body).toString()), { ok: true, via: 'relay' })
 
+  // JSON responses shrink for cellular clients when gzip is negotiated.
+  await sendRequest(channel, 4, '/api/json', { 'accept-encoding': 'gzip' })
+  await until(() => channel.responses.get(4)?.ended === true)
+  const jsonResponse = channel.responses.get(4)!
+  assert.equal(jsonResponse.headers['content-encoding'], 'gzip')
+  assert.equal(jsonResponse.headers['content-length'], undefined)
+  const decoded = JSON.parse(gunzipSync(Buffer.concat(jsonResponse.body)).toString()) as {
+    text: string
+  }
+  assert.equal(decoded.text, 'compressible '.repeat(4_000))
+
   const startedAt = Date.now()
-  await sendRequest(channel, 2, '/api/sse')
+  await sendRequest(channel, 2, '/api/sse', { 'accept-encoding': 'gzip' })
   await until(() => channel.responses.get(2)?.body.length === 1)
   const firstBodyAt = Date.now()
   assert.ok(firstBodyAt - startedAt < 2500, 'first SSE chunk should arrive before the stream ends')
+  assert.equal(channel.responses.get(2)!.headers['content-encoding'], undefined)
   await until(() => channel.responses.get(2)?.ended === true)
   assert.match(Buffer.concat(channel.responses.get(2)!.body).toString(), /one[\s\S]*two/)
 

@@ -6,7 +6,7 @@
 
 import type OpenAI from 'openai'
 
-import type { ChatMessage, FinishReason, StreamChunk, TokenUsage, ToolSchema } from '../core/wire.ts'
+import type { ChatMessage, StreamChunk, TokenUsage, ToolSchema } from '../core/wire.ts'
 import { normalizePromptCacheKey } from './cache.ts'
 import { openAiClient, isAbortError, toRequestError } from './client.ts'
 import { isRecord, mapResponsesUsage } from './normalize.ts'
@@ -35,6 +35,11 @@ interface ResponsesEvent {
   message?: string
 }
 
+function isEncryptedReasoning(payload: unknown): payload is Record<string, unknown> {
+  return isRecord(payload) && payload.type === 'reasoning' &&
+    typeof payload.encrypted_content === 'string' && payload.encrypted_content.length > 0
+}
+
 function toInput(messages: ChatMessage[]): unknown[] {
   const input: unknown[] = []
   for (const message of messages) {
@@ -49,13 +54,7 @@ function toInput(messages: ChatMessage[]): unknown[] {
     }
     if (message.role === 'assistant') {
       for (const replay of message.reasoningReplay ?? []) {
-        if (
-          replay.protocol === 'openai-responses' &&
-          isRecord(replay.payload) &&
-          replay.payload.type === 'reasoning' &&
-          typeof replay.payload.encrypted_content === 'string' &&
-          replay.payload.encrypted_content.length > 0
-        ) {
+        if (replay.protocol === 'openai-responses' && isEncryptedReasoning(replay.payload)) {
           input.push(replay.payload)
         }
       }
@@ -93,8 +92,20 @@ function toTools(tools: ToolSchema[]): unknown[] | undefined {
   }))
 }
 
-function toolKey(event: ResponsesEvent): string {
-  return `resp:${event.item_id ?? event.item?.id ?? event.output_index ?? 0}`
+/** Bind an item's id and output index to the same key even if a delta only supplies one. */
+function makeItemKey(): (event: ResponsesEvent) => string {
+  const aliases = new Map<string | number, string>()
+  return (event) => {
+    const rawId = event.item_id ?? event.item?.id
+    const id = typeof rawId === 'string' ? rawId : undefined
+    const index = event.output_index ?? (id === undefined ? 0 : undefined)
+    const key = (id === undefined ? undefined : aliases.get(id)) ??
+      (index === undefined ? undefined : aliases.get(index)) ??
+      (id === undefined ? `resp-index:${index}` : `resp:${id}`)
+    if (id !== undefined) aliases.set(id, key)
+    if (index !== undefined) aliases.set(index, key)
+    return key
+  }
 }
 
 export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGenerator<StreamChunk> {
@@ -126,6 +137,7 @@ export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGen
   if (provider.longCache === true) body.prompt_cache_retention = '24h'
 
   const assembler = new StreamAssembler()
+  const itemKey = makeItemKey()
   let usage: TokenUsage | null = null
   let incomplete = false
   let hadToolCall = false
@@ -143,13 +155,16 @@ export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGen
         case 'response.output_item.added': {
           const item = event.item
           if (item?.type === 'function_call') {
-            const key = toolKey(event)
+            const key = itemKey(event)
             sawBlock = true
             hadToolCall = true
             yield* assembler.toolCallDelta(key, {
               ...(typeof item.call_id === 'string' ? { id: item.call_id } : {}),
               ...(typeof item.name === 'string' ? { name: item.name } : {}),
             })
+          } else if (item?.type === 'reasoning') {
+            // Reserve source order now; the ciphertext may only appear on done.
+            yield* assembler.openReasoning(itemKey(event))
           }
           break
         }
@@ -166,12 +181,12 @@ export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGen
         case 'response.reasoning.delta': {
           if (typeof event.delta === 'string' && event.delta.length > 0) {
             sawBlock = true
-            yield* assembler.reasoningDelta(event.delta)
+            yield* assembler.reasoningDelta(event.delta, itemKey(event))
           }
           break
         }
         case 'response.function_call_arguments.delta': {
-          const key = toolKey(event)
+          const key = itemKey(event)
           streamedArguments.add(key)
           if (typeof event.delta === 'string' && event.delta.length > 0) {
             sawBlock = true
@@ -180,7 +195,7 @@ export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGen
           break
         }
         case 'response.function_call_arguments.done': {
-          const key = toolKey(event)
+          const key = itemKey(event)
           if (typeof event.arguments === 'string' && !streamedArguments.has(key)) {
             assembler.setToolArguments(key, event.arguments)
           }
@@ -189,7 +204,7 @@ export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGen
         case 'response.output_item.done': {
           const item = event.item
           if (item?.type === 'function_call') {
-            const key = toolKey(event)
+            const key = itemKey(event)
             if (typeof item.arguments === 'string' && !streamedArguments.has(key)) {
               assembler.setToolArguments(key, item.arguments)
             }
@@ -200,8 +215,9 @@ export async function* streamOpenAiResponses(request: GenerateRequest): AsyncGen
                 ...(typeof item.name === 'string' ? { name: item.name } : {}),
               })
             }
-          } else if (item?.type === 'reasoning') {
-            assembler.setReasoningReplay('openai-responses', item)
+          } else if (isEncryptedReasoning(item)) {
+            sawBlock = true
+            yield* assembler.setReasoningReplay(itemKey(event), 'openai-responses', item)
           }
           break
         }

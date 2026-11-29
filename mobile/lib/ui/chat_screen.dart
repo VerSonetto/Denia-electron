@@ -9,8 +9,10 @@ import '../models/transcript.dart';
 import '../state/app_controller.dart';
 import '../state/chat_controller.dart';
 import '../theme.dart';
+import 'stream_follow.dart';
 import 'widgets/approval_card.dart';
 import 'widgets/composer.dart';
+import 'widgets/context_ring.dart';
 import 'widgets/model_picker.dart';
 import 'widgets/chat_empty_state.dart';
 import 'widgets/chat_header_bar.dart';
@@ -29,11 +31,17 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
+class _ChatScreenState extends State<ChatScreen>
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   late final ChatController _chat;
   final TextEditingController _input = TextEditingController();
   final FocusNode _focus = FocusNode();
   final ScrollController _scroll = ScrollController();
+  late final StreamFollower _follower = StreamFollower(
+    vsync: this,
+    controller: _scroll,
+    onStickChanged: _onStickChanged,
+  );
   Timer? _graceTimer;
   bool _graceElapsed = false;
   bool _approvalBusy = false;
@@ -41,14 +49,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _rewindBusy = false;
   int? _rewindMessageSeq;
   bool _atBottom = true;
-  bool _followScheduled = false;
   AppPhase? _lastPhase;
+  ModelCatalog? _lastCatalog;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _lastPhase = widget.app.phase;
+    _lastCatalog = widget.app.catalog;
     widget.app.addListener(_onAppChanged);
     _chat = ChatController(
       sessionId: widget.summary.id,
@@ -59,8 +68,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       initiallyRunning: widget.app.isRunning(widget.summary.id),
     );
     _chat.load();
-    _chat.addListener(_onChatFollow);
-    _scroll.addListener(_handleScroll);
+    if (widget.app.catalog == null) {
+      unawaited(widget.app.ensureCatalog());
+    }
+    _chat.addListener(_onChatChanged);
     _graceTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) setState(() => _graceElapsed = true);
     });
@@ -71,51 +82,43 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.app.removeListener(_onAppChanged);
     _graceTimer?.cancel();
-    _chat.removeListener(_onChatFollow);
+    _chat.removeListener(_onChatChanged);
     _chat.dispose();
-    _scroll.removeListener(_handleScroll);
+    _follower.dispose();
     _input.dispose();
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  void _handleScroll() {
-    if (!_scroll.hasClients) return;
-    final position = _scroll.position;
-    final atBottom = position.maxScrollExtent - position.pixels <= 24;
-    if (atBottom == _atBottom) return;
-    setState(() => _atBottom = atBottom);
+  /// Follow ownership lives in the engine; this only mirrors it into the shell
+  /// so the jump-to-latest key appears exactly when following stopped.
+  void _onStickChanged(bool stick) {
+    if (!mounted || stick == _atBottom) return;
+    setState(() => _atBottom = stick);
   }
 
-  /// Non-reverse lists start at the top; when the reader is at the bottom we
-  /// follow the stream after each layout, so a short conversation stays top
-  /// aligned and a long one still follows new output.
-  void _onChatFollow() {
-    if (!_atBottom || _followScheduled) return;
-    _followScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _followScheduled = false;
-      if (!mounted || !_atBottom || !_scroll.hasClients) return;
-      final max = _scroll.position.maxScrollExtent;
-      if ((max - _scroll.offset).abs() > 1) _scroll.jumpTo(max);
-    });
+  /// New events arrived: rebuild, then wake the spring.
+  ///
+  /// Nothing here writes the scroll offset. A chunk grows the content and the
+  /// spring decides, over the next few frames, where the viewport ends up —
+  /// that is the whole reason the transcript no longer jumps on every token.
+  void _onChatChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _follower.setActive(_chat.running);
+    _follower.follow();
   }
 
   void _scrollToLatest() {
-    if (!_scroll.hasClients) return;
-    _atBottom = true;
-    _scroll.animateTo(
-      _scroll.position.maxScrollExtent,
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-    );
+    _follower.snapToBottom();
+    setState(() => _atBottom = true);
   }
 
   void _loadOlder() {
     // The reader explicitly moved to the top; do not follow the new content
     // back to the bottom.
-    _atBottom = false;
+    _follower.release();
     _chat.loadOlder();
   }
 
@@ -237,8 +240,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void _onAppChanged() {
     if (!mounted) return;
     final phase = widget.app.phase;
-    if (phase == _lastPhase) return;
+    final catalog = widget.app.catalog;
+    if (phase == _lastPhase && identical(catalog, _lastCatalog)) return;
     _lastPhase = phase;
+    _lastCatalog = catalog;
     if (phase == AppPhase.authLost) {
       Navigator.of(context).popUntil((route) => route.isFirst);
       return;
@@ -343,6 +348,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 onStop: _stop,
                                 onAddTap: _composerActions,
                                 onModelTap: _pickModel,
+                                contextUsage: _chat.contextUsage,
+                                onContextTap: _openContext,
                               ),
                             ],
                           ),
@@ -492,12 +499,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               (item.kind == NoticeKind.error ||
                   item.kind == NoticeKind.warning)),
     );
+    // A live turn, an interrupted answer, or a failure notice means nothing in
+    // this segment is a finished answer: no row earns the copy key.
     if (active || problem) return _contentRows(segment);
 
     AssistantItem? answer;
     for (final item in segment) {
       if (item is AssistantItem && _assistantHasText(item)) answer = item;
     }
+    // The answer is not the tail of the segment, so it is an intermediate step.
     if (answer == null || !identical(segment.last, answer)) {
       return _contentRows(segment);
     }
@@ -509,7 +519,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         .where(_assistantHasText)
         .length;
     if (process.isEmpty || (tools == 0 && messages < 2)) {
-      return _contentRows(segment);
+      // Short turn: nothing to fold, but the answer still closes the turn.
+      return _contentRows(segment, actionTarget: answer);
     }
     final label = [
       '已完成',
@@ -522,11 +533,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         label: label,
         rows: _contentRows(process),
       ),
-      _ItemDisplayRow(answer),
+      _ItemDisplayRow(answer, actions: true),
     ];
   }
 
-  List<_DisplayRow> _contentRows(List<TranscriptItem> items) {
+  /// Flattens a segment into rows.
+  ///
+  /// [actionTarget] is the single item allowed to carry the copy row: the
+  /// answer that closes a finished turn. Everything inside a folded process,
+  /// an intermediate step, or a still-running segment passes null — that is
+  /// the console's rule, and it is what keeps a long turn from sprouting a
+  /// copy button on every intermediate message.
+  List<_DisplayRow> _contentRows(
+    List<TranscriptItem> items, {
+    TranscriptItem? actionTarget,
+  }) {
     final rows = <_DisplayRow>[];
     var index = 0;
     while (index < items.length) {
@@ -547,7 +568,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         index = end;
         continue;
       }
-      rows.add(_ItemDisplayRow(item));
+      rows.add(
+        _ItemDisplayRow(
+          item,
+          actions: identical(item, actionTarget),
+        ),
+      );
       index += 1;
     }
     return rows;
@@ -596,7 +622,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (!item.hasVisibleContent && !item.streaming) {
         return const SizedBox.shrink();
       }
-      return AssistantMessageView(item: item);
+      return AssistantMessageView(item: item, showActions: row.actions);
     }
     if (item is ToolItem) return ToolCard(item: item);
     if (item is NoticeItem) return NoticeView(item: item);
@@ -615,7 +641,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     HapticFeedback.lightImpact();
     _input.clear();
     _atBottom = true;
-    _onChatFollow();
+    _follower.snapToBottom();
     final error = await _chat.send(text);
     if (!mounted) return;
     if (error != null) {
@@ -698,17 +724,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (action == 'permission') await _pickPermission();
   }
 
+  /// Opens the breakdown sheet for the ring under the composer.
+  ///
+  /// The reading is refreshed first: the sheet is opened rarely and the number
+  /// the reader acts on should be the current one, not the one from the last
+  /// turn boundary.
+  Future<void> _openContext() async {
+    await _chat.refreshContextUsage();
+    final usage = _chat.contextUsage;
+    if (!mounted || usage == null) return;
+    await showContextSheet(
+      context,
+      usage: usage,
+      canCompact: !_chat.running && _chat.loaded,
+      onCompact: _chat.compactContext,
+    );
+  }
   Future<void> _pickModel() async {
-    final catalog = widget.app.catalog;
-    if (catalog == null || catalog.isEmpty) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('模型目录还没加载好，请稍后再试')));
-      return;
-    }
     final picked = await showModelPicker(
       context: context,
-      catalog: catalog,
+      catalog: widget.app.catalog,
       current: _chat.selection,
+      loader: ({bool force = false}) async {
+        final catalog = await widget.app.ensureCatalog(force: force);
+        return (catalog: catalog, error: widget.app.catalogError);
+      },
     );
     if (picked == null || !mounted) return;
     _chat.selectModel(picked);
@@ -1044,7 +1084,10 @@ sealed class _DisplayRow {
 }
 
 class _ItemDisplayRow extends _DisplayRow {
-  const _ItemDisplayRow(this.item);
+  const _ItemDisplayRow(this.item, {this.actions = false});
+
+  /// This row closes a finished turn and may show the copy key.
+  final bool actions;
   final TranscriptItem item;
 
   @override

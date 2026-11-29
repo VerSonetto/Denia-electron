@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
@@ -27,13 +28,23 @@ String _defaultEffort(ModelOption model) {
   return model.efforts.first;
 }
 
+/// Fetches (or refreshes) the catalog while the sheet is already visible.
+/// [force] asks the host again even when an empty catalog is cached.
+typedef ModelCatalogLoader =
+    Future<({ModelCatalog? catalog, String? error})> Function({bool force});
+
 /// A single-panel model picker: search, provider filters, current model first,
 /// and inline thinking-effort chips. Picking a model with more than one effort
 /// reveals its chips instead of closing; picking a chip commits both.
+///
+/// [catalog] may be null when the first fetch is still running or failed;
+/// [loader] then fills the sheet and lets the user retry instead of leaving an
+/// empty panel behind.
 Future<ModelChoice?> showModelPicker({
   required BuildContext context,
-  required ModelCatalog catalog,
+  required ModelCatalog? catalog,
   ModelChoice? current,
+  ModelCatalogLoader? loader,
 }) {
   return showModalBottomSheet<ModelChoice>(
     context: context,
@@ -52,7 +63,11 @@ Future<ModelChoice?> showModelPicker({
         padding: EdgeInsets.only(bottom: insets),
         child: SizedBox(
           height: height,
-          child: _ModelPickerSheet(catalog: catalog, current: current),
+          child: _ModelPickerSheet(
+            catalog: catalog,
+            current: current,
+            loader: loader,
+          ),
         ),
       );
     },
@@ -60,10 +75,15 @@ Future<ModelChoice?> showModelPicker({
 }
 
 class _ModelPickerSheet extends StatefulWidget {
-  const _ModelPickerSheet({required this.catalog, required this.current});
+  const _ModelPickerSheet({
+    required this.catalog,
+    required this.current,
+    this.loader,
+  });
 
-  final ModelCatalog catalog;
+  final ModelCatalog? catalog;
   final ModelChoice? current;
+  final ModelCatalogLoader? loader;
 
   @override
   State<_ModelPickerSheet> createState() => _ModelPickerSheetState();
@@ -71,6 +91,9 @@ class _ModelPickerSheet extends StatefulWidget {
 
 class _ModelPickerSheetState extends State<_ModelPickerSheet> {
   late final TextEditingController _search;
+  ModelCatalog? _catalog;
+  bool _loading = false;
+  String? _error;
   String _query = '';
   String? _provider;
   String? _expandedKey;
@@ -79,7 +102,13 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
   void initState() {
     super.initState();
     _search = TextEditingController();
+    _catalog = widget.catalog;
     _expandedKey = _keyOf(widget.current);
+    if (_catalog == null && widget.loader != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_load());
+      });
+    }
   }
 
   @override
@@ -88,12 +117,36 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
     super.dispose();
   }
 
+  Future<void> _load({bool force = false}) async {
+    final loader = widget.loader;
+    if (loader == null || _loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final result = await loader(force: force);
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        if (result.catalog != null) _catalog = result.catalog;
+        _error = result.error;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '模型目录加载失败：$error';
+      });
+    }
+  }
+
   static String _keyOf(ModelChoice? choice) {
     return choice == null ? '' : '${choice.provider}/${choice.model}';
   }
 
   List<ModelGroup> get _baseGroups {
-    return widget.catalog.groups
+    return (_catalog?.groups ?? const <ModelGroup>[])
         .where((group) => group.models.isNotEmpty)
         .toList(growable: false);
   }
@@ -110,7 +163,8 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
 
   List<ModelGroup> get _visibleGroups {
     final q = _query.trim();
-    var groups = _baseGroups;
+    // A growable copy: the current provider is promoted with removeAt below.
+    var groups = List<ModelGroup>.of(_baseGroups);
     if (_provider != null) {
       groups = groups.where((group) => group.id == _provider).toList();
     }
@@ -294,52 +348,53 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: InputSurface(
-                radius: 14,
-                child: TextField(
-                  controller: _search,
-                  onChanged: (value) => setState(() => _query = value),
-                  textInputAction: TextInputAction.search,
-                  style: const TextStyle(fontSize: 14),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    hintText: '搜索模型或提供商',
-                    prefixIcon: Icon(
-                      Icons.search_rounded,
-                      size: 19,
-                      color: context.deniaMuted,
-                    ),
-                    prefixIconConstraints: const BoxConstraints(
-                      minWidth: 38,
-                      minHeight: 38,
-                    ),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清空',
-                            onPressed: _clearSearch,
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: 17,
-                              color: context.deniaMuted,
+            if (_catalog != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: InputSurface(
+                  radius: 14,
+                  child: TextField(
+                    controller: _search,
+                    onChanged: (value) => setState(() => _query = value),
+                    textInputAction: TextInputAction.search,
+                    style: const TextStyle(fontSize: 14),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      hintText: '搜索模型或提供商',
+                      prefixIcon: Icon(
+                        Icons.search_rounded,
+                        size: 19,
+                        color: context.deniaMuted,
+                      ),
+                      prefixIconConstraints: const BoxConstraints(
+                        minWidth: 38,
+                        minHeight: 38,
+                      ),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清空',
+                              onPressed: _clearSearch,
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 17,
+                                color: context.deniaMuted,
+                              ),
                             ),
-                          ),
-                    suffixIconConstraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
+                      suffixIconConstraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      contentPadding: const EdgeInsets.fromLTRB(0, 11, 8, 11),
                     ),
-                    contentPadding: const EdgeInsets.fromLTRB(0, 11, 8, 11),
                   ),
                 ),
               ),
-            ),
-            if (groups.length > 1) ...[
+            if (_catalog != null && groups.length > 1) ...[
               const SizedBox(height: 10),
               SizedBox(
                 height: 32,
@@ -360,19 +415,37 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
               ),
             ],
             const SizedBox(height: 4),
-            Expanded(
-              child: rows.isEmpty
-                  ? _EmptyModels(query: _query)
-                  : ListView(
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: const EdgeInsets.only(bottom: 24),
-                      children: rows,
-                    ),
-            ),
+            Expanded(child: _buildContent(rows)),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildContent(List<Widget> rows) {
+    if (_loading && rows.isEmpty) {
+      return const _CatalogLoading();
+    }
+    if (_error != null && rows.isEmpty) {
+      return _CatalogError(
+        message: _error!,
+        onRetry: widget.loader == null
+            ? null
+            : () => unawaited(_load(force: true)),
+      );
+    }
+    if (rows.isEmpty) {
+      return _EmptyModels(
+        query: _query,
+        onRetry: widget.loader == null
+            ? null
+            : () => unawaited(_load(force: true)),
+      );
+    }
+    return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.only(bottom: 24),
+      children: rows,
     );
   }
 }
@@ -619,10 +692,75 @@ class _EffortChip extends StatelessWidget {
   }
 }
 
+class _CatalogLoading extends StatelessWidget {
+  const _CatalogLoading();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '正在加载模型列表…',
+            style: TextStyle(fontSize: 12.5, color: context.deniaMuted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CatalogError extends StatelessWidget {
+  const _CatalogError({required this.message, this.onRetry});
+
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 42, 24, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 26, color: context.deniaMuted),
+          const SizedBox(height: 10),
+          const Text(
+            '模型目录加载失败',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: context.deniaMuted),
+          ),
+          if (onRetry != null) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('重试'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _EmptyModels extends StatelessWidget {
-  const _EmptyModels({required this.query});
+  const _EmptyModels({required this.query, this.onRetry});
 
   final String query;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -643,6 +781,14 @@ class _EmptyModels extends StatelessWidget {
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 11.5, color: context.deniaMuted),
           ),
+          if (query.trim().isEmpty && onRetry != null) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('重新获取'),
+            ),
+          ],
         ],
       ),
     );

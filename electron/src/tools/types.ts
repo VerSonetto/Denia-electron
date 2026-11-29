@@ -7,6 +7,7 @@ import type { ModelSelection, SessionEvent, ToolOutput, ToolSchema } from '../co
 import type { PermissionState } from '../core/permission.ts'
 import type { ReadStateStore } from './read-state.ts'
 import type { OutputStore } from '../agent/tool-output.ts'
+import type { AskBridge } from '../agent/ask.ts'
 
 /** A live foreground child handed to the job registry on timeout. */
 export interface AdoptJobInput {
@@ -76,6 +77,8 @@ export interface ToolContext {
   readState?: ReadStateStore
   /** Artifacts of oversized tool output, pageable with `read_tool_output`. */
   outputStore?: OutputStore
+  /** Human question channel (`ask`); absent when the deployment cannot ask. */
+  ask?: AskBridge
 }
 
 export interface Tool {

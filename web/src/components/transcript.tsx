@@ -139,7 +139,12 @@ export function Transcript({
             onAskCancel={onAskCancel}
           />
         ) : (
-          <TurnOverview key={key} row={row} />
+          <TurnOverview
+            key={key}
+            row={row}
+            onAskAnswer={onAskAnswer}
+            onAskCancel={onAskCancel}
+          />
         )
         // 父代理来信与用户消息一样常驻(不虚拟化),否则长会话向上翻页时
         // 主代理的任务正文会跟着概览一起消失。

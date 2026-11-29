@@ -21,6 +21,7 @@ import { BrowserManager } from '../browser/manager.ts'
 import { createBrowserTool } from '../tools/browser.ts'
 import { SessionDriver } from '../agent/loop.ts'
 import { CompletionLifecycle } from '../agent/lifecycle.ts'
+import type { AskBridge } from '../agent/ask.ts'
 import type { ApprovalBridge } from '../agent/gate.ts'
 import { createModelReviewer } from '../agent/reviewer.ts'
 import type { Reviewer } from '../agent/reviewer.ts'
@@ -47,6 +48,7 @@ import { GoalStore } from '../goal/store.ts'
 import { GoalRuntime } from '../goal/runtime.ts'
 import { ToolRegistry } from '../tools/index.ts'
 import { ServerApprovalBridge } from './approval-bridge.ts'
+import { ServerAskBridge } from './ask-bridge.ts'
 import { HostServices } from './services.ts'
 import { SkillTool } from '../tools/skill.ts'
 import { JOB_TOOL_NAMES } from '../tools/jobs.ts'
@@ -93,6 +95,11 @@ const REMOTE_PUBLIC_PATHS = new Set([
 /** 发布仓库；更新检查与安装包下载都指向它。 */
 const UPDATE_REPOSITORY = 'VerSonetto/Denia-electron'
 
+/** Keeps the host machine awake while remote access is listening. */
+export interface SleepBlocker {
+  setActive(active: boolean): void
+}
+
 export interface HostOptions {
   home?: string
   webDir?: string
@@ -100,8 +107,12 @@ export interface HostOptions {
   version?: string
   host?: string
   port?: number
+  /** Electron 注入的 powerSaveBlocker；headless 模式不传。 */
+  sleepBlocker?: SleepBlocker
   /** Test seam: substitute the approval channel. */
   bridge?: ApprovalBridge
+  /** Test seam: substitute the question channel. Null disables `ask`. */
+  ask?: AskBridge | null
   /** Test seam: substitute the automatic reviewer. */
   reviewer?: Reviewer
   /** Test seam: substitute the command rule engine. */
@@ -144,6 +155,15 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     port: () => boundPort,
     bindHost: () => options.host ?? '127.0.0.1',
   })
+  const sleepBlocker = options.sleepBlocker ?? { setActive: () => {} }
+  const setSleepBlocked = (active: boolean): void => {
+    try {
+      sleepBlocker.setActive(active)
+    } catch (error) {
+      // Power management is best-effort; never fail an enable/disable request.
+      console.warn('[denia] sleep blocker failed:', errorMessage(error))
+    }
+  }
   const webDir = options.webDir ?? path.resolve(import.meta.dirname, '..', '..', '..', 'web', 'dist')
   const updater = new Updater({
     currentVersion: options.version ?? '0.0.0',
@@ -155,6 +175,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
   const store = new SessionStore(home)
   const usage = new UsageIndex(store.sessionsDir)
   const fileHistory = new FileHistoryStore(home)
+  fileHistory.startMaintenance()
   const registry = ToolRegistry.builtin()
   registry.register(new SkillTool(home))
   const browser = options.browser === undefined ? new BrowserManager({ home }) : options.browser
@@ -215,6 +236,10 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
   const bridge = options.bridge ?? new ServerApprovalBridge()
   // Only the built-in channel knows how to settle requests from HTTP.
   const approvalChannel = bridge instanceof ServerApprovalBridge ? bridge : undefined
+  const askBridge = options.ask === null ? undefined : (options.ask ?? new ServerAskBridge())
+  // Same rule as approvals: a substrate that cannot be settled over HTTP is not
+  // an ask channel, but it must still be injected so custom bridges keep working.
+  const askChannel = askBridge instanceof ServerAskBridge ? askBridge : undefined
 
   // The automatic reviewer answers one non-streaming completion per prompt.
   const completeForReview = async (
@@ -297,6 +322,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     },
     {
       bridge,
+      ...(askBridge ? { ask: askBridge } : {}),
       reviewer,
       policy,
     },
@@ -472,6 +498,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
   })
 
   const stopRemoteListener = async (): Promise<void> => {
+    setSleepBlocked(false)
     const current = remoteServer
     remoteServer = null
     remoteListenHost = null
@@ -509,6 +536,9 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     remoteListenHost = host
     remoteListenPort = port
     remoteListenError = null
+    // A sleeping host cannot be reached remotely. Keep the system awake (the
+    // display may still sleep) for as long as the remote listener is enabled.
+    setSleepBlocked(true)
   }
 
   const quickTunnel = new QuickTunnel({
@@ -582,6 +612,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
         goalStore,
         fileHistory,
         approvalChannel,
+        askChannel,
         goalRuntime,
         config: () => config,
         broadcast,
@@ -792,6 +823,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       for (const client of terminalSockets.clients) client.terminate()
       terminalSockets.close()
       await browser?.dispose()
+      fileHistory.stopMaintenance()
       subagents.close()
       completions.close()
       await mcp.shutdownAll()

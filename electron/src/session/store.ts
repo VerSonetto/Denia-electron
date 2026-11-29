@@ -988,13 +988,14 @@ function lastTitle(events: Envelope[]): string | null {
  * window. Folding here is what lets the console restore the right model per
  * session instead of carrying the previous session's choice over.
  */
-function lastSelectionOf(events: Envelope[]): ModelSelection | null {
+export function lastSelectionOf(events: readonly Envelope[]): ModelSelection | null {
   let fallback: ModelSelection | null = null
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!
     if (event.type === 'request-header') {
       const { provider, model, reasoningEffort } = event.header.config
       if (!provider || !model) return fallback
+      if (fallback && (fallback.provider !== provider || fallback.model !== model)) return fallback
       return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }
     }
     if (event.type === 'request-context' && fallback === null) {

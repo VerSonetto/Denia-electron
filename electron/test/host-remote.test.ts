@@ -49,7 +49,17 @@ test('远程监听:本机免鉴权、远程需令牌、配对可兑换', async (
   fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><title>test</title>', 'utf8')
 
   const listenPort = await freePort()
-  const host = await startHost({ home, webDir, port: 0 })
+  const sleepStates: boolean[] = []
+  const host = await startHost({
+    home,
+    webDir,
+    port: 0,
+    sleepBlocker: {
+      setActive: (active) => {
+        sleepStates.push(active)
+      },
+    },
+  })
   try {
     // 本机(回环)连接:改造前后行为一致,不需要任何凭证。
     const localHealth = await fetch(`${host.baseUrl}/api/sessions`)
@@ -66,6 +76,8 @@ test('远程监听:本机免鉴权、远程需令牌、配对可兑换', async (
     assert.equal(status.enabled, true)
     assert.equal(status.listening, true)
     assert.equal(status.listenPort, listenPort)
+    // Remote listening keeps the host machine awake; disabling releases it.
+    assert.equal(sleepStates.at(-1), true)
 
     const remoteBase = `http://${lan}:${listenPort}`
 
@@ -211,6 +223,7 @@ test('远程监听:本机免鉴权、远程需令牌、配对可兑换', async (
     // 关闭远程:端口不再接受连接。
     const disabled = await fetch(`${host.baseUrl}/api/remote/disable`, { method: 'POST' })
     assert.equal(disabled.status, 200)
+    assert.equal(sleepStates.at(-1), false)
     await assert.rejects(fetch(`${remoteBase}/api/remote/status`))
   } finally {
     await host.close()

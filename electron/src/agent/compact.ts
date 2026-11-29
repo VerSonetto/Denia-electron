@@ -1,14 +1,13 @@
-// Manual compaction: summarize older history and insert one replacement event.
-//
-// The log stays append-only; `compaction-summary` declares the seq range that
-// no longer reaches the model, plus the summary text and the keep window.
+// Manual/automatic compaction: summarize the visible prefix of the log and
+// append one replacement event. Never rewrite the two newest turns.
 
 import type { AppConfig } from '../config.ts'
 import { findProvider, resolveDefault } from '../config.ts'
-import type { ChatMessage, ContentBlock, Envelope, ModelSelection, SessionEvent, ToolSchema } from '../core/wire.ts'
+import type { ChatMessage, Envelope, ModelSelection, SessionEvent, ToolSchema } from '../core/wire.ts'
 import { streamFor } from '../llm/index.ts'
-import type { SessionStore } from '../session/store.ts'
-import { deriveSurface } from './history.ts'
+import { lastSelectionOf, type SessionStore } from '../session/store.ts'
+import { SUBAGENT_SNAPSHOT_VERSION } from '../subagents/types.ts'
+import { deriveSurface, lastTurn, type SurfaceItem } from './history.ts'
 import { lastRequestHeader } from './prefix.ts'
 
 const KEEP_TURNS = 2
@@ -31,51 +30,68 @@ export interface CompactOptions {
   onUpdated?: () => void
 }
 
-interface MessageEvent {
-  seq: number
-  kind: 'user' | 'assistant' | 'tool'
-  text: string
-}
-
 /** What one compaction pass did; callers use it for retry and messaging. */
 export type CompactOutcome = 'compacted' | 'nothing-to-compact' | 'failed'
 
-/** Fire and forget; returns the promise for tests. */
+// The manual route returns 202 before the request settles. Two clicks must
+// not start competing summaries (possibly finishing in reverse order).
+const pendingByStore = new WeakMap<SessionStore, Set<string>>()
+
 export async function compactSession(options: CompactOptions): Promise<CompactOutcome> {
+  let pending = pendingByStore.get(options.store)
+  if (!pending) {
+    pending = new Set()
+    pendingByStore.set(options.store, pending)
+  }
+  if (pending.has(options.sessionId)) return 'nothing-to-compact'
+  pending.add(options.sessionId)
+  try {
+    return await compactWindow(options)
+  } finally {
+    pending.delete(options.sessionId)
+  }
+}
+
+async function compactWindow(options: CompactOptions): Promise<CompactOutcome> {
   const session = options.store.read(options.sessionId)
   if (!session) return 'nothing-to-compact'
-  const turns = turnRanges(session.events)
-  if (turns.length <= KEEP_TURNS) {
+  const child = session.header.subagent
+  if (child && !(child.snapshotVersion >= SUBAGENT_SNAPSHOT_VERSION)) {
+    // The legacy driver's frozen projection is not this mixed session log.
+    options.onFailed?.('旧版子代理使用冻结的历史投影，不能从原始会话日志压缩')
+    return 'failed'
+  }
+  const keepFrom = keepWindowStart(session.events)
+  if (keepFrom === null) {
     options.onFailed?.('当前会话没有足够的可压缩历史')
     return 'nothing-to-compact'
   }
-  const summarizedTurns = turns.slice(0, -KEEP_TURNS)
-  const summarized = summarizedTurns.flatMap((turn) => turn.messages)
-  if (summarized.length < MIN_MESSAGES) {
+  // Derive BEFORE slicing: a rewrite or baseline update after the cut can
+  // change the content at an earlier seq. The synthetic previous summary
+  // lives at its keep_from - 1 and is part of this prefix too.
+  const prefix = deriveSurface(session.events).filter((item) => item.seq < keepFrom)
+  const previous = session.events.findLast((event) => event.type === 'compaction-summary')
+  if (previous && !prefix.some((item) => item.seq >= previous.keep_from)) {
+    options.onFailed?.('此窗口已压缩，没有新的可见历史')
+    return 'nothing-to-compact'
+  }
+  // Retain the original minimum-work gate for a first pass. An existing
+  // summary already represents that work; advancing the cut can fold even
+  // one new short turn into it.
+  if (prefix.length === 0 || (!previous && prefix.length < MIN_MESSAGES)) {
     options.onFailed?.('当前会话没有足够的可压缩历史')
     return 'nothing-to-compact'
   }
-  const firstKept = turns[turns.length - KEEP_TURNS]!
-  const replacesFrom = summarized[0]!.seq
-  const replacesTo = firstKept.startSeq - 1
-  const keepFrom = firstKept.startSeq
+  // Cover the entire old range, including folded baselines which must not reappear.
+  const replacesFrom = session.events[0]!.seq
+  const replacesTo = keepFrom - 1
   // Reuse the main request's prefix when it is available: the summary call
   // then reads the provider cache instead of re-billing the whole history.
   const header = lastRequestHeader(session.events)
-  const selection =
-    options.selection ??
-    (header
-      ? {
-          provider: header.header.config.provider,
-          model: header.header.config.model,
-          ...(header.header.config.reasoningEffort
-            ? { reasoningEffort: header.header.config.reasoningEffort }
-            : {}),
-        }
-      : lastSelectionOf(session.events) ?? resolveDefault(options.config))
-  const provider = findProvider(options.config, selection.provider) ?? options.config.providers[0]
+  const selection = options.selection ?? lastSelectionOf(session.events) ?? resolveDefault(options.config)
+  const provider = findProvider(options.config, selection.provider)
   if (!provider) {
-    options.onFailed?.('没有可用的模型提供商')
+    options.onFailed?.(`选定提供商 ${selection.provider} 不可用，未发送会话历史`)
     return 'failed'
   }
   const frozenSystem = header?.header.system
@@ -84,8 +100,7 @@ export async function compactSession(options: CompactOptions): Promise<CompactOu
   const window =
     provider.models.find((entry) => entry.id === selection.model)?.contextWindow ??
     provider.defaultContextWindow
-  const candidates =
-    cachedSystem !== null ? buildCachedSummaryMessages(session.events, keepFrom) : null
+  const candidates = cachedSystem !== null ? buildCachedSummaryMessages(prefix) : null
   // Reusing the prefix is only free when it still fits: the old transcript
   // path capped its input, and a summary request that overflows the window
   // would fail where it used to succeed.
@@ -98,7 +113,7 @@ export async function compactSession(options: CompactOptions): Promise<CompactOu
       ? candidates
       : null
   const messages: ChatMessage[] =
-    cached ?? [{ role: 'user', content: renderTranscript(summarized) }]
+    cached ?? [{ role: 'user', content: renderTranscript(prefix, session.events) }]
   const system = cached ? cachedSystem! : SYSTEM_PROMPT
   const tools: ToolSchema[] = cached ? headerTools : []
   const transcript = messages.map((message) => message.content).join('\n\n')
@@ -110,6 +125,7 @@ export async function compactSession(options: CompactOptions): Promise<CompactOu
   timer.unref?.()
   try {
     const parts: string[] = []
+    let finish: string | undefined
     for await (const chunk of streamFor({
       provider,
       model: selection.model,
@@ -121,6 +137,17 @@ export async function compactSession(options: CompactOptions): Promise<CompactOu
       signal: controller.signal,
     })) {
       if (chunk.type === 'text-delta') parts.push(chunk.text)
+      if (chunk.type === 'finish') finish = chunk.reason.kind
+      if (chunk.type === 'block-end' && chunk.block.type === 'tool-call') {
+        if (options.signal?.aborted) return 'nothing-to-compact'
+        options.onFailed?.('摘要请求返回了工具调用，保留原始历史')
+        return 'failed'
+      }
+    }
+    if (options.signal?.aborted) return 'nothing-to-compact'
+    if (controller.signal.aborted || finish !== 'stop') {
+      options.onFailed?.(`摘要未正常完成（${finish ?? '流中断'}），保留原始历史`)
+      return 'failed'
     }
     const summary = parts.join('').trim()
     if (summary === '') {
@@ -161,59 +188,36 @@ export async function compactSession(options: CompactOptions): Promise<CompactOu
   }
 }
 
-interface TurnRange {
-  startSeq: number
-  messages: MessageEvent[]
-}
-
-function messageEventOf(event: Envelope): MessageEvent | null {
-  if (event.type === 'user-message') {
-    return { seq: event.seq, kind: 'user', text: event.text }
-  }
-  if (event.type === 'assistant-message') {
-    const text = event.blocks
-      .filter((block) => block.type === 'text')
-      .map((block) => (block.type === 'text' ? block.text : ''))
-      .join('\n')
-    const calls = event.blocks
-      .filter((block) => block.type === 'tool-call')
-      .map((block) => (block.type === 'tool-call' ? `[调用 ${block.name} ${block.arguments}]` : ''))
-      .join('\n')
-    return {
-      seq: event.seq,
-      kind: 'assistant',
-      text: [text, calls].filter((part) => part !== '').join('\n'),
-    }
-  }
-  if (event.type === 'tool-result') {
-    return { seq: event.seq, kind: 'tool', text: event.content }
-  }
-  return null
-}
-
 /**
- * Split the log at closed turns so tool calls stay with their results. A
- * turn's prompt is logged just before its `turn-start` (it is the rewind
- * point), so a range opens on the first message after the previous
- * `turn-end` and closes on `turn-end`. The still-open turn at the end keeps
- * its own range, which is what the keep window must protect.
+ * Count real turns, not user-role rows: deliveries, skill injections and
+ * steering can all occur within a turn. The prompt precedes turn-start in
+ * current logs; a wake/continuation need not have a prompt at all. The open
+ * turn counts in the two-turn window.
  */
-function turnRanges(events: Envelope[]): TurnRange[] {
-  const out: TurnRange[] = []
-  let current: TurnRange | null = null
+function keepWindowStart(events: readonly Envelope[]): number | null {
+  const starts: number[] = []
+  let prelude: number | null = null
+  let open = false
   for (const event of events) {
-    if (event.type === 'turn-end') {
-      if (current) out.push(current)
-      current = null
-      continue
+    switch (event.type) {
+      case 'turn-start':
+        starts.push(prelude ?? event.seq)
+        prelude = null
+        open = true
+        break
+      case 'turn-end':
+        // Older fragments can retain an end and input but no start.
+        if (!open && prelude !== null) starts.push(prelude)
+        prelude = null
+        open = false
+        break
+      case 'user-message':
+      case 'agent-delivery':
+        if (!open) prelude ??= event.seq
+        break
     }
-    const message = messageEventOf(event)
-    if (!message) continue
-    if (!current) current = { startSeq: event.seq, messages: [] }
-    current.messages.push(message)
   }
-  if (current) out.push(current)
-  return out.filter((turn) => turn.messages.length > 0)
+  return starts.length > KEEP_TURNS ? starts[starts.length - KEEP_TURNS]! : null
 }
 
 function estimatePromptTokens(
@@ -229,45 +233,118 @@ function estimatePromptTokens(
   return Math.ceil(chars / 4)
 }
 
-function renderTranscript(messages: MessageEvent[]): string {
-  const lines: string[] = []
-  let size = 0
-  for (const message of messages) {
-    const label = message.kind === 'user' ? '用户' : message.kind === 'assistant' ? '助手' : '工具结果'
-    const text = truncateChars(message.text, MAX_ENTRY_CHARS)
-    const block = `[${message.seq}] ${label}:\n${text}`
-    if (size + block.length > MAX_TRANSCRIPT_CHARS) {
-      lines.push('…（更早的历史已省略）')
-      break
-    }
-    lines.push(block)
-    size += block.length
-  }
-  return lines.join('\n\n')
+function textWithImageCount(message: ChatMessage): string {
+  const count = message.images?.length ?? 0
+  if (count === 0) return message.content
+  return `${message.content}${message.content === '' ? '' : '\n'}[图片 ${count} 张]`
 }
 
-/**
- * The compressed window as the model already saw it, plus the summary
- * instruction. Images are replaced by a marker: the summary request must keep
- * the text prefix byte-identical to the main request, and multimodal payloads
- * are not part of that prefix.
- */
-function buildCachedSummaryMessages(
-  events: readonly Envelope[],
-  keepFrom: number,
-): ChatMessage[] {
+// Budget in JS string units so astral text cannot overflow the request. Move
+// cut points inward if they bisect a surrogate pair; never copy a whole huge
+// result into a code-point array just to take two small slices.
+function excerpt(text: string): string {
+  if (text.length <= MAX_ENTRY_CHARS) return text
+  const marker = '\n…（本条消息中段已省略）…\n'
+  const room = MAX_ENTRY_CHARS - marker.length
+  let head = Math.ceil(room / 2)
+  let tail = text.length - Math.floor(room / 2)
+  if (text.charCodeAt(head - 1) >= 0xd800 && text.charCodeAt(head - 1) <= 0xdbff) head--
+  if (text.charCodeAt(tail) >= 0xdc00 && text.charCodeAt(tail) <= 0xdfff) tail++
+  return text.slice(0, head) + marker + text.slice(tail)
+}
+
+interface TranscriptEntry {
+  block: string
+  input: boolean
+  summary: boolean
+}
+
+function transcriptEntries(prefix: readonly SurfaceItem[], events: readonly Envelope[]): TranscriptEntry[] {
+  // Provenance only. In particular, neither the raw event bodies nor older
+  // compaction-summary texts are an alternate source of evidence.
+  const summaryAt = new Set<number>()
+  const userLabels = new Map<number, string>()
+  for (const event of events) {
+    if (event.type === 'compaction-summary') summaryAt.add(event.keep_from - 1)
+    if (event.type === 'user-message') userLabels.set(event.seq, event.injected ? '注入' : '用户')
+    if (event.type === 'agent-delivery') userLabels.set(event.seq, '代理投递')
+    if (event.type === 'args-cleared') userLabels.set(event.seq, '工具归档说明')
+  }
+  return prefix.map(({ seq, message, channel, isError }) => {
+    let text = textWithImageCount(message)
+    const summary = message.role === 'user' && summaryAt.has(seq)
+    let label: string
+    if (message.role === 'user') {
+      label = summary ? '前次摘要' : userLabels.get(seq) ?? '用户角色消息'
+    } else if (message.role === 'tool') {
+      label = isError ? '工具结果（错误）' : '工具结果'
+    } else {
+      label = message.role === 'system' ? '系统' : '助手'
+      const calls = (message.toolCalls ?? []).map((call) => `[调用 ${call.name} ${call.arguments}]`)
+      text = [text, ...calls].filter(Boolean).join('\n')
+      if (!text && (message.reasoningContent || message.reasoningReplay?.length)) text = '[推理段未摘录]'
+    }
+    return {
+      block: `[${seq}] ${label}:\n${excerpt(text)}`,
+      input: label === '用户' || label === '代理投递' || channel === 'goal' || channel === 'goal-continuation',
+      summary,
+    }
+  })
+}
+
+function renderTranscript(prefix: readonly SurfaceItem[], events: readonly Envelope[]): string {
+  const entries = transcriptEntries(prefix, events)
+  const separator = '\n\n'
+  const gap = (count: number): string => `…（此处省略 ${count} 条可见消息）…`
+  const fullSize = entries.reduce((size, entry) => size + separator.length + entry.block.length, -separator.length)
+  if (fullSize <= MAX_TRANSCRIPT_CHARS) return entries.map((entry) => entry.block).join(separator)
+
+  // Reserve the carried summary and opening/latest input, then a contiguous
+  // suffix next to the kept window (last checks, errors, outstanding work).
+  // With at most three isolated anchors and that suffix there are at most
+  // four gaps. Charge their largest possible markers, and every separator.
+  const selected = new Set<number>()
+  let remaining = MAX_TRANSCRIPT_CHARS - 4 * (gap(entries.length).length + separator.length)
+  const take = (index: number): boolean => {
+    if (index < 0 || selected.has(index)) return true
+    const cost = separator.length + entries[index]!.block.length
+    if (remaining < cost) return false
+    remaining -= cost
+    selected.add(index)
+    return true
+  }
+  take(entries.findIndex((entry) => entry.summary))
+  take(entries.findIndex((entry) => entry.input))
+  take(entries.findLastIndex((entry) => entry.input))
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (!take(index)) break
+  }
+
+  const blocks: string[] = []
+  let omitted = 0
+  for (let index = 0; index < entries.length; index++) {
+    if (!selected.has(index)) {
+      omitted++
+      continue
+    }
+    if (omitted) blocks.push(gap(omitted))
+    omitted = 0
+    blocks.push(entries[index]!.block)
+  }
+  if (omitted) blocks.push(gap(omitted))
+  return blocks.join(separator)
+}
+
+/** The unchanged cached prefix plus a per-call summary instruction. */
+function buildCachedSummaryMessages(prefix: readonly SurfaceItem[]): ChatMessage[] {
   const messages: ChatMessage[] = []
-  for (const item of deriveSurface(events)) {
-    if (item.seq >= keepFrom) continue
+  for (const item of prefix) {
     const message: ChatMessage = {
       ...item.message,
-      // Keep the same breakpoint anchors the main request used: real user
-      // turns are the only ones the historical checkpoints count.
       cache: { conversationalUser: item.message.role === 'user' && item.channel === null },
     }
     if (message.images && message.images.length > 0) {
-      const count = message.images.length
-      message.content = `${message.content}${message.content === '' ? '' : '\n'}[图片 ${count} 张]`
+      message.content = textWithImageCount(message)
       delete message.images
     }
     messages.push(message)
@@ -282,41 +359,6 @@ function buildCachedSummaryMessages(
   return messages
 }
 
-function lastSelectionOf(events: Envelope[]): ModelSelection | null {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]!
-    if (event.type === 'request-context') {
-      return { provider: event.provider, model: event.model }
-    }
-    if (event.type === 'request-header') {
-      return {
-        provider: event.header.config.provider,
-        model: event.header.config.model,
-        ...(event.header.config.reasoningEffort
-          ? { reasoningEffort: event.header.config.reasoningEffort }
-          : {}),
-      }
-    }
-  }
-  return null
-}
-
-function lastTurn(events: Envelope[]): number {
-  let turn = 0
-  for (const event of events) {
-    if ((event.type === 'turn-start' || event.type === 'turn-end') && typeof event.turn === 'number') {
-      turn = Math.max(turn, event.turn)
-    }
-  }
-  return turn
-}
-
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4)
-}
-
-function truncateChars(text: string, max: number): string {
-  const chars = Array.from(text)
-  if (chars.length <= max) return text
-  return chars.slice(0, max).join('') + '…'
 }

@@ -40,6 +40,9 @@ class _MarkdownViewState extends State<MarkdownView> {
   String _parsedText = '';
   DateTime _lastParse = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _pendingParse;
+  /// First block index that has not animated yet: everything below it was
+  /// already on screen when the previous parse ran.
+  int _animatedFrom = 0;
 
   static List<md.Node> _parse(String text, {required bool cache}) {
     if (cache) {
@@ -76,6 +79,8 @@ class _MarkdownViewState extends State<MarkdownView> {
     _nodes = _parse(widget.text, cache: !widget.streaming);
     _parsedText = widget.text;
     _lastParse = DateTime.now();
+    // A settled message that appears in one piece has no history to animate.
+    _animatedFrom = widget.streaming ? 0 : _nodes.length;
   }
 
   @override
@@ -95,6 +100,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         _parsedText = widget.text;
       }
       _lastParse = DateTime.now();
+      _animatedFrom = _nodes.length;
       return;
     }
 
@@ -108,25 +114,32 @@ class _MarkdownViewState extends State<MarkdownView> {
     return 55;
   }
 
+  /// Parse now, and remember where the new blocks start.
+  ///
+  /// The count before the parse is the animation boundary: those blocks are
+  /// already painted, so an entry animation on them would read as a flicker
+  /// rather than as arrival.
+  void _parseStreaming() {
+    final before = _nodes.length;
+    _nodes = _parse(widget.text, cache: false);
+    _parsedText = widget.text;
+    _lastParse = DateTime.now();
+    _animatedFrom = before < _nodes.length ? before : _nodes.length;
+  }
+
   void _scheduleStreamingParse() {
     final elapsed = DateTime.now().difference(_lastParse).inMilliseconds;
     final wait = _streamParseDelayMs - elapsed;
     if (wait <= 0) {
       _pendingParse?.cancel();
       _pendingParse = null;
-      _nodes = _parse(widget.text, cache: false);
-      _parsedText = widget.text;
-      _lastParse = DateTime.now();
+      _parseStreaming();
       return;
     }
     _pendingParse ??= Timer(Duration(milliseconds: wait), () {
       _pendingParse = null;
       if (!mounted) return;
-      setState(() {
-        _nodes = _parse(widget.text, cache: false);
-        _parsedText = widget.text;
-        _lastParse = DateTime.now();
-      });
+      setState(_parseStreaming);
     });
   }
 
@@ -145,7 +158,22 @@ class _MarkdownViewState extends State<MarkdownView> {
     );
     final blocks = <Widget>[];
     for (var index = 0; index < _nodes.length; index += 1) {
-      blocks.add(_block(context, _nodes[index], bodyStyle, first: index == 0));
+      final block = _block(
+        context,
+        _nodes[index],
+        bodyStyle,
+        first: index == 0,
+      );
+      // Only the appended tail fades up. Re-animating every block on each
+      // reveal step would make settled paragraphs flicker, which is the
+      // opposite of what the reveal is for.
+      blocks.add(
+        _BlockReveal(
+          key: ValueKey<int>(index),
+          animate: index >= _animatedFrom,
+          child: block,
+        ),
+      );
     }
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -589,6 +617,90 @@ class _MarkdownViewState extends State<MarkdownView> {
     final children = node.children;
     if (children == null) return const [];
     return [for (final child in children) _inline(context, child, style)];
+  }
+}
+
+/// Fades a newly revealed block up from a 3px offset.
+///
+/// This is the desktop console's "streaming paragraph in" gesture. It runs once
+/// per block, on the frame the block first exists: the reveal pump is what
+/// decides *when* a paragraph appears, and this is what makes its arrival read
+/// as deliberate instead of as a repaint.
+class _BlockReveal extends StatefulWidget {
+  const _BlockReveal({
+    super.key,
+    required this.animate,
+    required this.child,
+  });
+
+  /// Run the entry animation (true for blocks appended by this parse).
+  final bool animate;
+
+  final Widget child;
+
+  @override
+  State<_BlockReveal> createState() => _BlockRevealState();
+}
+
+class _BlockRevealState extends State<_BlockReveal>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    // 340ms ease-out over 3px: long enough to read as a settle, short enough
+    // that consecutive paragraphs do not queue up behind each other.
+    duration: const Duration(milliseconds: 340),
+    value: widget.animate ? 0 : 1,
+  );
+  late final Animation<double> _eased = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate && !_motionDisabled(context)) _controller.forward();
+  }
+
+  @override
+  void didUpdateWidget(_BlockReveal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A block that was already painted must not restart its animation when a
+    // sibling appears above it.
+    if (!oldWidget.animate && widget.animate && !_motionDisabled(context)) {
+      _controller.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool _motionDisabled(BuildContext context) {
+    final dispatcher = WidgetsBinding.instance.platformDispatcher;
+    return dispatcher.accessibilityFeatures.disableAnimations;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.animate) return widget.child;
+    return AnimatedBuilder(
+      animation: _eased,
+      builder: (context, child) {
+        final t = _eased.value;
+        if (t >= 1) return child!;
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, 3 * (1 - t)),
+            child: child,
+          ),
+        );
+      },
+      child: widget.child,
+    );
   }
 }
 

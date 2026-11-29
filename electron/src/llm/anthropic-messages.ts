@@ -234,6 +234,8 @@ export async function* streamAnthropic(request: GenerateRequest): AsyncGenerator
     )
     for await (const raw of stream) {
       const event = raw as unknown as AnthropicEvent
+      const index = event.index ?? 0
+      const key = `anthropic:${index}`
       switch (event.type) {
         case 'message_start': {
           inputTokens = event.message?.usage?.input_tokens ?? 0
@@ -241,7 +243,6 @@ export async function* streamAnthropic(request: GenerateRequest): AsyncGenerator
           break
         }
         case 'content_block_start': {
-          const index = event.index ?? 0
           const block = { ...(event.content_block ?? {}) }
           native.set(index, block)
           const type = str(block.type)
@@ -252,15 +253,15 @@ export async function* streamAnthropic(request: GenerateRequest): AsyncGenerator
             if (initial) yield* assembler.textDelta(initial)
           } else if (type === 'thinking') {
             sawBlock = true
-            yield* assembler.openReasoning()
+            yield* assembler.openReasoning(key)
             const initial = str(block.thinking)
-            if (initial) yield* assembler.reasoningDelta(initial)
+            if (initial) yield* assembler.reasoningDelta(initial, key)
           } else if (type === 'redacted_thinking') {
             sawBlock = true
-            yield* assembler.openReasoning()
+            yield* assembler.openReasoning(key)
           } else if (type === 'tool_use') {
             sawBlock = true
-            yield* assembler.toolCallDelta(`anthropic:${index}`, {
+            yield* assembler.toolCallDelta(key, {
               ...(str(block.id) === undefined ? {} : { id: str(block.id) }),
               ...(str(block.name) === undefined ? {} : { name: str(block.name) }),
             })
@@ -268,7 +269,6 @@ export async function* streamAnthropic(request: GenerateRequest): AsyncGenerator
           break
         }
         case 'content_block_delta': {
-          const index = event.index ?? 0
           const delta = event.delta ?? {}
           const type = str(delta.type)
           if (type === 'text_delta') {
@@ -279,7 +279,7 @@ export async function* streamAnthropic(request: GenerateRequest): AsyncGenerator
             if (text) {
               const block = native.get(index)
               if (block) block.thinking = `${str(block.thinking) ?? ''}${text}`
-              yield* assembler.reasoningDelta(text)
+              yield* assembler.reasoningDelta(text, key)
             }
           } else if (type === 'signature_delta') {
             const signature = str(delta.signature)
@@ -290,22 +290,21 @@ export async function* streamAnthropic(request: GenerateRequest): AsyncGenerator
           } else if (type === 'input_json_delta') {
             const partial = str(delta.partial_json)
             if (partial) {
-              yield* assembler.toolCallDelta(`anthropic:${index}`, { arguments: partial })
+              yield* assembler.toolCallDelta(key, { arguments: partial })
             }
           }
           break
         }
         case 'content_block_stop': {
-          const index = event.index ?? 0
           closed.add(index)
           const block = native.get(index)
           const type = block ? str(block.type) : undefined
           if (type === 'thinking' || type === 'redacted_thinking') {
-            if (block) assembler.setReasoningReplay('anthropic-messages', block)
+            if (block) yield* assembler.setReasoningReplay(key, 'anthropic-messages', block)
           } else if (type === 'tool_use' && block) {
             const input = block.input
             if (isRecord(input) && Object.keys(input).length > 0) {
-              assembler.setToolArguments(`anthropic:${index}`, JSON.stringify(input))
+              assembler.setToolArguments(key, JSON.stringify(input))
             }
           }
           break

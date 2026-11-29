@@ -17,10 +17,30 @@
 //   - groups are assistant turns, never split: one turn's calls are cleared
 //     together or not at all.
 
+import { isRecord } from '../core/util.ts'
 import type { SurfaceItem } from './history.ts'
+import { outputArtifactId } from './tool-output.ts'
 
 /** Text a cleared tool result is reduced to. */
 export const CLEARED_PLACEHOLDER = '[旧工具结果内容已清理]'
+
+/** Keep execution status and recovery handles, not conclusions about the user task. */
+export function clearedEvidence(item: SurfaceItem): string {
+  const facts: string[] = []
+  if (item.isError) facts.push('工具出错')
+  const meta = item.toolMeta
+  if (isRecord(meta)) {
+    if (typeof meta.exit_code === 'number' && Number.isInteger(meta.exit_code)) facts.push(`退出码: ${meta.exit_code}`)
+    if (meta.evidence_complete === false) facts.push('结果未完整')
+    if (meta.end_reason === 'backgrounded') {
+      const job = typeof meta.job_id === 'string' && /^[\w-]{1,120}$/.test(meta.job_id) ? ` ${meta.job_id}` : ''
+      facts.push(`已转后台${job}`)
+    }
+    const id = outputArtifactId(meta)
+    if (id) facts.push(`output_id="${id}"`)
+  }
+  return facts.length ? `${CLEARED_PLACEHOLDER} ${facts.join('；')}` : CLEARED_PLACEHOLDER
+}
 
 export interface MicrocompactSettings {
   /** Master switch. */
@@ -117,16 +137,6 @@ function alreadyCleared(content: string): boolean {
   return content.trimStart().startsWith(CLEARED_PLACEHOLDER)
 }
 
-/** Tool name of a call id, looked up on the whole surface. */
-function toolNameFor(surface: SurfaceItem[], callId: string): string | undefined {
-  for (const item of surface) {
-    for (const call of item.message.toolCalls ?? []) {
-      if (call.id === callId) return call.name
-    }
-  }
-  return undefined
-}
-
 /**
  * Collect clearable candidates grouped by assistant turn, in surface order.
  * A group is one assistant message with tool calls plus the results that
@@ -136,6 +146,7 @@ function collectCandidates(surface: SurfaceItem[], settings: MicrocompactSetting
   const allowed = new Set(settings.tools)
   const groups: Candidate[][] = []
   let current: Candidate[] | null = null
+  const toolNames = new Map<string, string>()
   const close = (): void => {
     if (current !== null && current.length > 0) groups.push(current)
     current = null
@@ -143,9 +154,11 @@ function collectCandidates(surface: SurfaceItem[], settings: MicrocompactSetting
 
   surface.forEach((item, index) => {
     const message = item.message
-    if (message.role === 'assistant' && (message.toolCalls?.length ?? 0) > 0) {
+    if (message.role === 'assistant') {
       close()
-      current = []
+      toolNames.clear()
+      for (const call of message.toolCalls ?? []) toolNames.set(call.id, call.name)
+      current = toolNames.size > 0 ? [] : null
       return
     }
     if (message.role !== 'tool' || typeof message.toolCallId !== 'string') return
@@ -157,7 +170,7 @@ function collectCandidates(surface: SurfaceItem[], settings: MicrocompactSetting
     if ((message.images?.length ?? 0) > 0) return
     // Clear only whitelisted tools; without a matching call the tool is
     // unknown, so stay conservative and skip.
-    const toolName = toolNameFor(surface, message.toolCallId)
+    const toolName = toolNames.get(message.toolCallId)
     if (toolName === undefined || !allowed.has(toolName)) return
     const candidate: Candidate = { seq: item.seq, index, toolCallId: message.toolCallId }
     if (current !== null) current.push(candidate)
@@ -220,7 +233,7 @@ export function planMicrocompact(
   const clearCount = Math.max(0, groups.length - keep)
   if (clearCount === 0) return { kind: 'skipped', reason: 'nothing_to_clear' }
 
-  const selected = new Set<string>()
+  const selected = new Set<number>()
   const toClear: Candidate[] = []
   for (let groupIndex = clearCount - 1; groupIndex >= 0; groupIndex -= 1) {
     const group = groups[groupIndex]!
@@ -239,7 +252,7 @@ export function planMicrocompact(
       break
     }
     for (const candidate of group) {
-      selected.add(candidate.toolCallId)
+      selected.add(candidate.seq)
       toClear.push(candidate)
     }
   }
@@ -247,23 +260,17 @@ export function planMicrocompact(
 
   const keptToolCallIds: string[] = []
   for (const candidate of groups.flat()) {
-    if (!selected.has(candidate.toolCallId)) keptToolCallIds.push(candidate.toolCallId)
+    if (!selected.has(candidate.seq)) keptToolCallIds.push(candidate.toolCallId)
   }
 
   // Selection walks newest-first to minimize the rewrite suffix; report in
   // chronological order so logs and `replaces` consumers stay deterministic.
   toClear.sort((left, right) => left.index - right.index)
 
-  const clearedIds = new Set(toClear.map((candidate) => candidate.toolCallId))
-  let estimatedSavings = 0
-  for (const item of surface) {
-    const toolCallId = item.message.role === 'tool' ? item.message.toolCallId : undefined
-    if (toolCallId === undefined || !clearedIds.has(toolCallId)) continue
-    estimatedSavings += Math.max(
-      0,
-      roughTokens(item.message.content) - roughTokens(CLEARED_PLACEHOLDER),
-    )
-  }
+  const estimatedSavings = toClear.reduce((sum, candidate) => {
+    const item = surface[candidate.index]!
+    return sum + roughTokens(item.message.content) - roughTokens(clearedEvidence(item))
+  }, 0)
   if (estimatedSavings < settings.minSavings) {
     return { kind: 'skipped', reason: 'below_min_savings' }
   }

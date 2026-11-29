@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/session.dart';
 import '../../models/transcript.dart';
 import '../../theme.dart';
-import 'markdown_view.dart';
+import 'stream_blocks.dart';
 
 class UserMessageView extends StatelessWidget {
   const UserMessageView({
@@ -240,9 +240,20 @@ class _UserImage extends StatelessWidget {
 /// This follows the reference chat UI's "reading first" hierarchy while keeping
 /// Denia's monochrome palette.
 class AssistantMessageView extends StatelessWidget {
-  const AssistantMessageView({super.key, required this.item});
+  const AssistantMessageView({
+    super.key,
+    required this.item,
+    this.showActions = false,
+  });
 
   final AssistantItem item;
+
+  /// Whether this message closes a finished turn.
+  ///
+  /// The copy row belongs to the answer, not to every message the model emits:
+  /// an intermediate step inside a long turn, or an answer that is still
+  /// streaming, has nothing final to copy yet.
+  final bool showActions;
 
   @override
   Widget build(BuildContext context) {
@@ -254,6 +265,10 @@ class AssistantMessageView extends StatelessWidget {
               block.text.trim().isNotEmpty,
         )
         .toList(growable: false);
+    final reasoningDuration = item.blocks
+        .where((block) => block.kind == AssistantBlockKind.reasoning)
+        .map((block) => block.durationMs)
+        .firstWhere((value) => value != null, orElse: () => null);
     final bodyText = texts.map((block) => block.text).join('\n\n').trim();
     final hasBody = reasoning.isNotEmpty || texts.isNotEmpty;
     return Padding(
@@ -262,16 +277,22 @@ class AssistantMessageView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (reasoning.isNotEmpty)
-            _ThinkingPill(
+            StreamingThinking(
               text: reasoning,
-              active: item.streaming && texts.isEmpty,
-              streaming: item.streaming,
+              streaming: item.streaming && texts.isEmpty,
+              durationMs: reasoningDuration,
             ),
           if (texts.isNotEmpty)
             for (final block in texts)
               Padding(
                 padding: const EdgeInsets.only(bottom: 2),
-                child: MarkdownView(block.text, streaming: item.streaming),
+                child: StreamingMarkdown(
+                  text: block.text,
+                  // Only the last text block can still be growing; earlier ones
+                  // are settled and must not run a pump.
+                  streaming:
+                      item.streaming && identical(block, texts.last),
+                ),
               ),
           if (!hasBody && item.streaming)
             const Padding(
@@ -302,7 +323,7 @@ class AssistantMessageView extends StatelessWidget {
               padding: const EdgeInsets.only(top: 5),
               child: BlinkingCaret(color: context.deniaMuted),
             ),
-          if (!item.streaming && bodyText.isNotEmpty)
+          if (showActions && !item.streaming && bodyText.isNotEmpty)
             _AssistantActions(text: bodyText, usage: item.usage),
         ],
       ),
@@ -379,141 +400,6 @@ class _AssistantActions extends StatelessWidget {
               '${compactTokens(usage!.outputTokens)} tokens',
               style: TextStyle(fontSize: 10.5, color: context.deniaFaint),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-/// A compact thinking pill rather than a boxed panel: one line when closed,
-/// the full reasoning quietly below when opened.
-class _ThinkingPill extends StatefulWidget {
-  const _ThinkingPill({
-    required this.text,
-    required this.active,
-    required this.streaming,
-  });
-
-  final String text;
-  final bool active;
-  final bool streaming;
-
-  @override
-  State<_ThinkingPill> createState() => _ThinkingPillState();
-}
-
-class _ThinkingPillState extends State<_ThinkingPill> {
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final canOpen = widget.text.trim().isNotEmpty;
-    final label = widget.active ? '正在思考' : '思考过程';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: canOpen
-                    ? () => setState(() => _expanded = !_expanded)
-                    : null,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.deniaSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: context.deniaBorder),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (widget.active)
-                        SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.4,
-                            color: context.deniaMuted,
-                          ),
-                        )
-                      else
-                        Icon(
-                          Icons.auto_awesome_outlined,
-                          size: 13,
-                          color: context.deniaFaint,
-                        ),
-                      const SizedBox(width: 6),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                          color: context.deniaMuted,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${widget.text.length} 字',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: context.deniaFaint,
-                        ),
-                      ),
-                      if (canOpen) ...[
-                        const SizedBox(width: 2),
-                        AnimatedRotation(
-                          turns: _expanded ? 0.5 : 0,
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOut,
-                          child: Icon(
-                            Icons.expand_more_rounded,
-                            size: 15,
-                            color: context.deniaFaint,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOut,
-            alignment: Alignment.topLeft,
-            child: _expanded && canOpen
-                ? Container(
-                    width: double.infinity,
-                    margin: const EdgeInsets.only(top: 6),
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
-                    decoration: BoxDecoration(
-                      color: context.deniaSurface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: context.deniaBorder),
-                    ),
-                    child: SelectionArea(
-                      child: Text(
-                        widget.text,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 1.6,
-                          color: context.deniaMuted,
-                        ),
-                      ),
-                    ),
-                  )
-                : const SizedBox(width: double.infinity),
-          ),
         ],
       ),
     );

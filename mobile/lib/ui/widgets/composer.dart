@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/context_usage.dart';
 import '../../theme.dart';
+import 'context_ring.dart';
 import 'composer_morph.dart';
 import 'input_surface.dart';
 
@@ -27,6 +29,8 @@ class Composer extends StatefulWidget {
     required this.onStop,
     required this.onAddTap,
     required this.onModelTap,
+    this.contextUsage,
+    this.onContextTap,
   });
 
   final TextEditingController controller;
@@ -40,6 +44,12 @@ class Composer extends StatefulWidget {
   final Future<void> Function() onStop;
   final VoidCallback onAddTap;
   final VoidCallback onModelTap;
+
+  /// Context occupancy, or null when the host has not reported one.
+  final ContextUsage? contextUsage;
+
+  /// Opens the breakdown sheet; only meaningful with [contextUsage].
+  final VoidCallback? onContextTap;
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -127,6 +137,14 @@ class _ComposerState extends State<Composer>
 
     final add = _AddKey(onTap: widget.onAddTap, fill: selectorFill);
 
+
+    final usage = widget.contextUsage;
+    final ring = usage == null
+        ? const SizedBox.shrink()
+        : ContextRing(
+            usage: usage,
+            onTap: widget.onContextTap ?? () {},
+          );
     final footer = FadeTransition(
       opacity: _fade,
       child: ConstrainedBox(
@@ -177,10 +195,35 @@ class _ComposerState extends State<Composer>
           padding: const EdgeInsets.all(7),
           child: ComposerMorph(
             open: _open,
-            children: [field, add, footer, trailing],
+            children: [field, add, footer, _TrailingCluster(ring: ring, action: trailing)],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The ring and the send/stop key as one slot.
+///
+/// [ComposerMorph] lays out exactly four children and pins the last one to the
+/// card's trailing edge; folding the ring in here keeps that contract while
+/// still riding both controls into the action row together.
+class _TrailingCluster extends StatelessWidget {
+  const _TrailingCluster({required this.ring, required this.action});
+
+  final Widget ring;
+  final Widget action;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ring,
+        // The ring already carries its own 40px tap box.
+        if (ring is! SizedBox) const SizedBox(width: 2),
+        action,
+      ],
     );
   }
 }

@@ -52,6 +52,12 @@ const QUICK_URL = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i
 const DOWNLOAD_TIMEOUT_MS = 240_000
 const START_TIMEOUT_MS = 60_000
 const LOG_LIMIT_BYTES = 512 * 1024
+// A dead quick tunnel is a fully disconnected phone. Detect it quickly and
+// rebuild with a short backoff; the old 60–300 s ladder left clients offline
+// for minutes after a transient cloudflared failure.
+const HEALTH_CHECK_MS = 10_000
+const RETRY_BASE_MS = 2_000
+const RETRY_MAX_MS = 60_000
 
 export const parseQuickTunnelUrl = (text: string): string | null => text.match(QUICK_URL)?.[0] ?? null
 
@@ -146,6 +152,7 @@ export class QuickTunnel {
   private retryTimer: NodeJS.Timeout | null = null
   private checking = false
   private restartAttempts = 0
+  private stopping = false
 
   constructor(options: QuickTunnelOptions) {
     this.options = options
@@ -202,6 +209,7 @@ export class QuickTunnel {
   }
 
   private async startInternal(): Promise<QuickTunnelStatus> {
+    this.stopping = false
     this.lastError = null
     const targetPort = this.options.targetPort()
     if (!targetPort) {
@@ -257,6 +265,14 @@ export class QuickTunnel {
     child.once('error', (error) => {
       exited = `cloudflared 启动失败：${errorMessage(error)}`
     })
+    child.on('exit', () => {
+      if (this.stopping || this.child !== child || this.starting) return
+      this.clearWatchdog()
+      this.clearState()
+      this.lastError = 'Cloudflare 快速隧道进程已退出，正在重建'
+      this.emit(this.status())
+      this.scheduleRetry()
+    })
 
     const deadline = Date.now() + START_TIMEOUT_MS
     let url: string | null = null
@@ -304,6 +320,7 @@ export class QuickTunnel {
   }
 
   async stop(): Promise<QuickTunnelStatus> {
+    this.stopping = true
     this.clearWatchdog()
     this.cancelRetry()
     const state = this.readState()
@@ -317,6 +334,7 @@ export class QuickTunnel {
 
   /** Stop reading logs but leave the detached tunnel alive for the next launch. */
   dispose(): void {
+    this.stopping = true
     this.clearWatchdog()
     this.cancelRetry()
     this.child = null
@@ -326,7 +344,7 @@ export class QuickTunnel {
     this.clearWatchdog()
     this.watchdog = setInterval(() => {
       void this.checkHealth(pid)
-    }, 30_000)
+    }, HEALTH_CHECK_MS)
     this.watchdog.unref?.()
   }
 
@@ -345,7 +363,13 @@ export class QuickTunnel {
   private scheduleRetry(): void {
     if (this.retryTimer || this.starting) return
     this.restartAttempts += 1
-    const delay = Math.min(60_000 * 2 ** Math.min(this.restartAttempts - 1, 2), 300_000)
+    const base = Math.min(
+      RETRY_MAX_MS,
+      RETRY_BASE_MS * 2 ** Math.min(this.restartAttempts - 1, 5),
+    )
+    // Jitter keeps many hosts from retrying in lockstep after a Cloudflare
+    // outage, without ever stretching a single-device outage to minutes.
+    const delay = base + Math.floor(Math.random() * Math.min(1_000, base / 4))
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       this.start().catch((error) => {

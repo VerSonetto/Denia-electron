@@ -49,6 +49,8 @@ export interface SurfaceItem {
   message: ChatMessage
   isError: boolean
   channel: string | null
+  /** Local tool metadata used when compacting evidence; not part of the request. */
+  toolMeta?: unknown
 }
 
 export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
@@ -75,8 +77,9 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
   // history leaves a one-line note instead, and neither the call nor its
   // result reaches the model (the file itself is the durable copy).
   const archived = new Set<string>()
+  const callKey = (turn: number, step: number, id: string): string => `${turn}:${step}:${id}`
   for (const event of events) {
-    if (event.type === 'args-cleared') archived.add(event.call_id)
+    if (event.type === 'args-cleared') archived.add(callKey(event.turn, event.step, event.call_id))
   }
   // A newer compaction may cover an older summary; only the surviving ones
   // may be inserted, otherwise the model sees two contradictory summaries.
@@ -146,7 +149,7 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
       }
       case 'assistant-message': {
         const calls = toolCallsOf(event.blocks).filter(
-          (call) => !archived.has(call.id),
+          (call) => !archived.has(callKey(event.turn, event.step, call.id)),
         )
         const reasoning = reasoningOf(event.blocks)
         const replay = reasoningReplayOf(event.blocks)
@@ -181,7 +184,7 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
         break
       }
       case 'tool-result': {
-        if (archived.has(event.call_id)) break
+        if (archived.has(callKey(event.turn, event.step, event.call_id))) break
         // A replacement keeps the original item (and its seq) and only swaps
         // the content: the model sees the cleared text where the result used
         // to be, in the same position, so no orphan tool message is created.
@@ -189,6 +192,11 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
           event.replaces === undefined
             ? undefined
             : surface.find((item) => item.seq === event.replaces)
+        if (event.replaces !== undefined && (replaced?.message.role !== 'tool' || replaced.message.toolCallId !== event.call_id)) {
+          // A prior summary may already have hidden the target. A replacement
+          // is not a new tool result and must never rewrite a synthetic summary.
+          break
+        }
         if (replaced !== undefined) {
           replaced.message = {
             role: 'tool',
@@ -196,6 +204,7 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
             toolCallId: event.call_id,
           }
           replaced.isError = event.is_error
+          if (event.meta !== undefined) replaced.toolMeta = event.meta
           break
         }
         surface.push({
@@ -207,6 +216,7 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
           },
           isError: event.is_error,
           channel: null,
+          ...(event.meta !== undefined ? { toolMeta: event.meta } : {}),
         })
         break
       }

@@ -10,6 +10,8 @@ class AssistantBlock {
     this.callId,
     this.toolName,
     this.args = '',
+    this.startedAt,
+    this.endedAt,
   });
 
   AssistantBlockKind kind;
@@ -17,6 +19,24 @@ class AssistantBlock {
   String? callId;
   String? toolName;
   String args;
+
+  /// Envelope time (ms) when this block first carried a token.
+  ///
+  /// Streaming-only: the authoritative `assistant-message` has no per-block
+  /// timing, so these are carried across the replacement to keep the measured
+  /// thinking time after the message settles.
+  int? startedAt;
+
+  /// Envelope time (ms) of the block's `block-end`.
+  int? endedAt;
+
+  /// Measured duration of a reasoning block, when both ends were seen.
+  int? get durationMs {
+    final start = startedAt;
+    final end = endedAt;
+    if (start == null || end == null) return null;
+    return end < start ? 0 : end - start;
+  }
 
   static AssistantBlock fromJson(Object? value) {
     final map = asMap(value);
@@ -257,7 +277,7 @@ class TranscriptFolder {
         final turn = asInt(data['turn']);
         final step = asInt(data['step']);
         final item = _openAssistant(turn, step, event.seq);
-        _applyChunk(item, asMap(data['chunk']));
+        _applyChunk(item, asMap(data['chunk']), event.time);
         return;
       case 'assistant-message':
         _closeStreaming(
@@ -275,9 +295,13 @@ class TranscriptFolder {
               step: step,
               streaming: false,
             );
-        item.blocks = asMapList(data['blocks'])
+        final settled = asMapList(data['blocks'])
             .map(AssistantBlock.fromJson)
             .toList(growable: true);
+        // The authoritative message carries text but no timing; reasoning
+        // duration was measured while it streamed, so carry it across instead
+        // of forgetting it at the moment the answer lands.
+        item.blocks = _keepBlockTimings(settled, item.blocks);
         item.streaming = false;
         item.interrupted = asBool(data['interrupted']);
         item.usage = TokenUsage.fromJson(data['usage']);
@@ -411,7 +435,7 @@ class TranscriptFolder {
     }
   }
 
-  void _applyChunk(AssistantItem item, JsonMap chunk) {
+  void _applyChunk(AssistantItem item, JsonMap chunk, int time) {
     final type = asString(chunk['type']);
     final rawIndex = asIntOrNull(chunk['index']);
     switch (type) {
@@ -421,7 +445,10 @@ class TranscriptFolder {
         if (index < 0) return;
         if (index < item.blocks.length) return;
         item.blocks.add(
-          AssistantBlock(kind: _blockKind(asString(chunk['block_type']))),
+          AssistantBlock(
+            kind: _blockKind(asString(chunk['block_type'])),
+            startedAt: time,
+          ),
         );
         return;
       case 'text-delta':
@@ -430,6 +457,7 @@ class TranscriptFolder {
           rawIndex,
           asString(chunk['text']),
           AssistantBlockKind.text,
+          time,
         );
         return;
       case 'reasoning-delta':
@@ -438,6 +466,7 @@ class TranscriptFolder {
           rawIndex,
           asString(chunk['text']),
           AssistantBlockKind.reasoning,
+          time,
         );
         return;
       case 'tool-call-delta':
@@ -445,7 +474,9 @@ class TranscriptFolder {
         final index = _slot(rawIndex, item.blocks.length);
         if (index < 0) return;
         if (index == item.blocks.length) {
-          item.blocks.add(AssistantBlock(kind: AssistantBlockKind.toolCall));
+          item.blocks.add(
+            AssistantBlock(kind: AssistantBlockKind.toolCall, startedAt: time),
+          );
         }
         final block = item.blocks[index];
         block.args += asString(chunk['arguments_delta']);
@@ -465,6 +496,8 @@ class TranscriptFolder {
         if (settled.kind == AssistantBlockKind.text && settled.text.isEmpty) {
           settled.text = prior.text;
         }
+        settled.startedAt = prior.startedAt;
+        settled.endedAt = time;
         item.blocks[index] = settled;
         return;
       case 'usage':
@@ -480,12 +513,13 @@ class TranscriptFolder {
     int? rawIndex,
     String text,
     AssistantBlockKind kind,
+    int time,
   ) {
     if (text.isEmpty || rawIndex == null) return;
     final index = _slot(rawIndex, item.blocks.length);
     if (index < 0) return;
     if (index == item.blocks.length) {
-      item.blocks.add(AssistantBlock(kind: kind));
+      item.blocks.add(AssistantBlock(kind: kind, startedAt: time));
     }
     final block = item.blocks[index];
     if (block.kind == AssistantBlockKind.text &&
@@ -495,9 +529,31 @@ class TranscriptFolder {
       // A provider sent a text delta into a tool-call slot. Appending to the
       // args would corrupt them; append to a fresh text block instead.
       item.blocks.insert(index, AssistantBlock(kind: kind, text: text));
+      item.blocks[index].startedAt = time;
       return;
     }
+    block.startedAt ??= time;
     block.text += text;
+  }
+
+  /// Carry measured block timings across the authoritative replacement.
+  ///
+  /// Timings are matched by index and kind: a settled message that reorders or
+  /// drops a block must not inherit a duration it never had.
+  static List<AssistantBlock> _keepBlockTimings(
+    List<AssistantBlock> next,
+    List<AssistantBlock> prior,
+  ) {
+    for (var index = 0; index < next.length; index += 1) {
+      if (index >= prior.length) break;
+      final previous = prior[index];
+      final block = next[index];
+      if (previous.kind != block.kind) continue;
+      block
+        ..startedAt = previous.startedAt
+        ..endedAt = previous.endedAt;
+    }
+    return next;
   }
 
   AssistantItem _openAssistant(int turn, int step, int seq) {

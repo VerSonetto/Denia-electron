@@ -34,18 +34,14 @@ import type {
 } from '../core/wire.ts'
 import { errorMessage, truncateChars } from '../core/util.ts'
 import { streamFor } from '../llm/index.ts'
-import type { SessionStore } from '../session/store.ts'
+import { lastSelectionOf, type SessionStore } from '../session/store.ts'
 import type { ToolRegistry } from '../tools/index.ts'
 import type { ToolContext, FileHistoryBackend } from '../tools/types.ts'
 import { toolError } from '../tools/types.ts'
 import { ReadStateStore } from '../tools/read-state.ts'
 import { applyMediaBudget } from './media-budget.ts'
-import {
-  SessionOutputStore,
-  budgetFor,
-  renderPreview,
-  withOutputArtifact,
-} from './tool-output.ts'
+import { SessionOutputStore, budgetStepOutputs } from './tool-output.ts'
+import type { AskBridge } from './ask.ts'
 import type { PromptExtraSection, SubagentPromptContext } from './system-prompt.ts'
 import type {
   ApprovalAnswer,
@@ -71,7 +67,7 @@ import {
 import { CacheWarmer } from './cache-warm.ts'
 import { compactSession } from './compact.ts'
 import { loadConsoleCacheSettings } from './console-settings.ts'
-import { CLEARED_PLACEHOLDER, planMicrocompact, type MicrocompactSettings } from './microcompact.ts'
+import { clearedEvidence, planMicrocompact, type MicrocompactSettings } from './microcompact.ts'
 import {
   buildRequestHeader,
   compactionThresholdTokens,
@@ -174,6 +170,8 @@ export interface DriverSettings {
 export interface DriverPermissions {
   /** Human approval channel (the HTTP host plugs one in). */
   bridge?: ApprovalBridge
+  /** Human question channel for the `ask` tool (the HTTP host plugs one in). */
+  ask?: AskBridge
   /** Automatic reviewer used by the `approve-for-me` preset. */
   reviewer?: Reviewer
   /** Command rules (`execpolicy.json`). */
@@ -277,6 +275,7 @@ export class SessionDriver {
   private readonly onRunningChange: (sessionId: string, running: boolean) => void
   private readonly running = new Map<string, AbortController>()
   private readonly bridge?: ApprovalBridge
+  private readonly askBridge?: AskBridge
   private readonly reviewer?: Reviewer
   private readonly policy: ExecPolicy
   /** Session-scoped "allow for this window" cache, keyed by normalized action. */
@@ -305,32 +304,12 @@ export class SessionDriver {
     this.getConfig = getConfig
     this.onRunningChange = onRunningChange ?? (() => {})
     this.bridge = permissions?.bridge
+    this.askBridge = permissions?.ask
     this.reviewer = permissions?.reviewer
     this.policy = permissions?.policy ?? new ExecPolicy()
     this.settings = {
       maxSteps: settings?.maxSteps ?? MAX_STEPS,
       maxParallel: Math.max(1, settings?.maxParallel ?? MAX_PARALLEL),
-    }
-  }
-
-  /**
-   * Commit one tool result inside the tool's own budget. Over budget, the full
-   * text is saved as a session artifact and the model gets a bounded preview
-   * plus the artifact id it can page through with `read_tool_output`.
-   */
-  private commitToolOutput(sessionId: string, call: ToolCallRef, output: ToolOutput): ToolOutput {
-    const budget = budgetFor(call.name)
-    const total = Array.from(output.content).length
-    if (total <= budget.max) return output
-    const artifactId = this.outputStore.save(sessionId, call.id, output.content)
-    const preview = renderPreview(output.content, budget, artifactId)
-    return {
-      ...output,
-      content: preview.content,
-      truncation: { total_chars: total, shown_chars: preview.shownChars },
-      ...(artifactId === null
-        ? {}
-        : { meta: withOutputArtifact(output.meta, { output_id: artifactId, chars: total }) }),
     }
   }
 
@@ -476,13 +455,7 @@ export class SessionDriver {
 
   /** Latest model selection recorded by a turn; goal continuation reuses it. */
   selectionOf(sessionId: string): ModelSelection | null {
-    const events = this.store.read(sessionId)?.events ?? []
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index]!
-      if (event.type !== 'request-context') continue
-      return { provider: event.provider, model: event.model }
-    }
-    return null
+    return lastSelectionOf(this.store.read(sessionId)?.events ?? [])
   }
 
   /**
@@ -978,6 +951,7 @@ export class SessionDriver {
           memoryRoot: this.services?.memoryRoot?.(sessionId, session.header) ?? null,
           readState: this.readStateFor(sessionId),
           outputStore: this.outputStore,
+          ...(this.askBridge ? { ask: this.askBridge } : {}),
           ...(this.services?.jobs ? { jobs: this.services.jobs } : {}),
           ...(this.services?.fileHistory
             ? { fileHistory: this.services.fileHistory(sessionId, roots) }
@@ -996,25 +970,20 @@ export class SessionDriver {
           selection = next
         })
 
-        const outputs = batch.outputs
-        const recordedOutputs: ToolOutput[] = new Array(calls.length)
-        if (batch.aborted) {
-          for (let index = 0; index < calls.length; index += 1) {
-            if (outputs[index]) continue
-            outputs[index] = {
-              content: '[工具错误] 命令被用户中断',
-              isError: true,
-              errorIdentity: { name: calls[index]!.name, code: 'cancelled' },
-            }
-          }
-        }
+        // Commit each batch once so later requests keep the same previews and call order.
+        const outputs = budgetStepOutputs(calls, calls.map((call, index) => batch.outputs[index] ?? (
+          batch.aborted
+            ? { content: '[工具错误] 命令被用户中断', isError: true, errorIdentity: { name: call.name, code: 'cancelled' } }
+            : { content: '[工具错误] 工具没有返回结果', isError: true }
+        )), {
+          sessionId,
+          store: this.outputStore,
+          contextWindow: contextWindowOf(provider, request.model),
+          canPage: schemas.some((tool) => tool.name === 'read_tool_output'),
+        })
         for (let index = 0; index < calls.length; index += 1) {
           const call = calls[index]!
-          const output = outputs[index] ?? {
-            content: '[工具错误] 工具没有返回结果',
-            isError: true,
-          }
-          recordedOutputs[index] = output
+          const output = outputs[index]!
           const appended = append({
             type: 'tool-result',
             turn,
@@ -1070,7 +1039,7 @@ export class SessionDriver {
         } else {
           const decision = loopGuard.observe({
             calls: calls.map((call, index) => {
-              const output = recordedOutputs[index]!
+              const output = outputs[index]!
               return {
                 name: call.name,
                 arguments: call.arguments,
@@ -1205,7 +1174,7 @@ export class SessionDriver {
     )
     if (decision.kind !== 'applied') return
     // A cleared result is gone from the model surface, so no stub may point at it.
-    this.readStateFor(sessionId).forgetCalls(decision.clearedToolCallIds)
+    this.readStateFor(sessionId).forgetResults(decision.clearedSeqs)
     const originals = new Map(
       events
         .filter((event): event is Extract<Envelope, { type: 'tool-result' }> => event.type === 'tool-result')
@@ -1221,7 +1190,7 @@ export class SessionDriver {
         turn,
         step,
         call_id: callId,
-        content: CLEARED_PLACEHOLDER,
+        content: clearedEvidence(item),
         is_error: original.is_error,
         ...(original.error !== undefined ? { error: original.error } : {}),
         ...(original.error_identity !== undefined ? { error_identity: original.error_identity } : {}),
@@ -1746,7 +1715,7 @@ export class SessionDriver {
           notExecuted: true,
         }
       }
-      return { output: this.commitToolOutput(ctx.sessionId, call, output), notExecuted: false }
+      return { output, notExecuted: false }
     } catch (error) {
       if (ctx.cancel.aborted) {
         return {

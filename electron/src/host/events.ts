@@ -21,6 +21,7 @@ interface GlobalEventEntry {
  */
 export class GlobalEventHub {
   private readonly clients = new Set<ServerResponse>()
+  private readonly waiters = new Set<() => void>()
   private readonly ring: GlobalEventEntry[] = []
   private ringSeq = 0
   private readonly heartbeatTimer: NodeJS.Timeout
@@ -42,6 +43,8 @@ export class GlobalEventHub {
     this.ring.push({ seq: this.ringSeq, event })
     if (this.ring.length > RING_LIMIT) this.ring.splice(0, this.ring.length - RING_LIMIT)
     for (const client of this.clients) writeSse(client, event)
+    for (const wake of this.waiters) wake()
+    this.waiters.clear()
   }
 
   handleSse(req: IncomingMessage, res: ServerResponse): void {
@@ -62,6 +65,7 @@ export class GlobalEventHub {
     )
     const deadline = Date.now() + waitSec * 1000
     while (true) {
+      if (res.destroyed || res.writableEnded) return
       const pending = this.ring.filter((entry) => entry.seq > after).slice(0, 64)
       if (pending.length > 0 || Date.now() >= deadline) {
         json(res, 200, {
@@ -72,7 +76,19 @@ export class GlobalEventHub {
         })
         return
       }
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      // Wake on the next broadcast instead of scanning the ring every 250 ms:
+      // a hold must feel like push, not like a short poll.
+      await new Promise<void>((resolve) => {
+        const finish = (): void => {
+          clearTimeout(timer)
+          this.waiters.delete(finish)
+          res.off('close', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, Math.max(0, deadline - Date.now()))
+        this.waiters.add(finish)
+        res.once('close', finish)
+      })
     }
   }
 
@@ -134,16 +150,35 @@ export async function followPoll(
     Math.min(POLL_MAX_SEC, queryNumber(url, 'wait') ?? POLL_DEFAULT_SEC),
   )
   const deadline = Date.now() + waitSec * 1000
-  const unsubscribe = store.subscribe(sessionId, () => {})
+  let wake: (() => void) | null = null
+  const unsubscribe = store.subscribe(sessionId, () => {
+    const current = wake
+    wake = null
+    current?.()
+  })
   try {
     while (true) {
+      if (res.destroyed || res.writableEnded) return
       const envelopes = store.eventsAfter(sessionId, after)
       if (envelopes.length > 0 || Date.now() >= deadline) {
         const last = envelopes[envelopes.length - 1]
         json(res, 200, { envelopes, seq: last?.seq ?? after })
         return
       }
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      // Subscribe first, then wait: a new envelope resolves this promise on
+      // the store's broadcast tick, so the response leaves with one event-loop
+      // hop instead of polling twice a second.
+      await new Promise<void>((resolve) => {
+        const finish = (): void => {
+          clearTimeout(timer)
+          if (wake === finish) wake = null
+          res.off('close', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, Math.max(0, deadline - Date.now()))
+        wake = finish
+        res.once('close', finish)
+      })
     }
   } finally {
     unsubscribe()

@@ -131,6 +131,49 @@ export interface ToolSchema {
   parameters: unknown
 }
 
+/** One choice offered for an `ask` question. `label` is also the answer value. */
+export interface AskOption {
+  label: string
+  description?: string
+  /** Structured recommendation flag; the UI highlights it. */
+  recommended?: boolean
+}
+
+/** One `ask` question: single-select by default, `multiSelect` opts into many. */
+export interface AskQuestion {
+  /** Caller-supplied stable id, echoed back on the answer. */
+  id: string
+  question: string
+  /** Short eyebrow above the question (e.g. "确认"). */
+  header?: string
+  /** Optional elaboration rendered between the question and its options. */
+  detail?: string
+  /** Choices; empty means the answer is free text only. */
+  options?: AskOption[]
+  multiSelect?: boolean
+  /** The custom-answer option is always rendered; this records the caller's wish. */
+  allowCustom: boolean
+}
+
+export interface AskAnswer {
+  id: string
+  /** Selected labels; empty when the user typed a custom answer in single-select. */
+  selected: string[]
+  custom?: string
+  /** The user explicitly skipped this question (distinct from an empty answer). */
+  skipped?: boolean
+}
+
+export type AskOutcome = 'answered' | 'timed-out' | 'cancelled' | 'unavailable'
+
+export interface AskResolution {
+  outcome: AskOutcome
+  /** Whatever arrived before the deadline; kept on timeout and cancel too. */
+  answers?: AskAnswer[]
+  /** Why the channel could not ask (`unavailable` only). */
+  reason?: string
+}
+
 export interface ModelSelection {
   provider: string
   model: string
@@ -235,6 +278,16 @@ export type SessionEvent =
       post_tokens?: number
     }
   | { type: 'agent-preset'; preset: string }
+  | {
+      type: 'ask-requested'
+      request_id: string
+      /** The tool call that asked; the UI hangs the card on that row. */
+      call_id: string
+      questions: AskQuestion[]
+      /** Waiting budget; the deadline settles the ask as `timed-out`. */
+      timeout_ms: number
+    }
+  | { type: 'ask-resolved'; request_id: string; resolution: AskResolution }
   | {
       type: 'goal'
       op: string

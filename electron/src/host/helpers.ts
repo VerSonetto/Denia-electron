@@ -2,24 +2,10 @@ import { loadSettings, resolveDefault } from '../config.ts'
 import type { AppConfig } from '../config.ts'
 import { isRecord } from '../core/util.ts'
 import type { Envelope, ModelSelection } from '../core/wire.ts'
+import { lastSelectionOf as sessionSelection } from '../session/store.ts'
 
 export function lastSelectionOf(events: Envelope[], config: AppConfig): ModelSelection {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]!
-    if (event.type === 'request-context') {
-      return { provider: event.provider, model: event.model }
-    }
-    if (event.type === 'request-header') {
-      return {
-        provider: event.header.config.provider,
-        model: event.header.config.model,
-        ...(event.header.config.reasoningEffort
-          ? { reasoningEffort: event.header.config.reasoningEffort }
-          : {}),
-      }
-    }
-  }
-  return resolveDefault(config)
+  return sessionSelection(events) ?? resolveDefault(config)
 }
 
 export function previewFingerprint(

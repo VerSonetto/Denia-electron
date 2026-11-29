@@ -8,6 +8,7 @@ import '../core/errors.dart';
 import '../core/json.dart';
 import '../data/api_client.dart';
 import '../data/sse.dart';
+import '../models/context_usage.dart';
 import '../models/session.dart';
 import '../models/transcript.dart';
 
@@ -66,6 +67,7 @@ class ChatController extends ChangeNotifier {
   Timer? _notifyTimer;
   Timer? _sseProbe;
   bool _polling = false;
+  ContextUsage? _contextUsage;
   int _followGeneration = 0;
   int _followAttempt = 0;
   int _pollGeneration = 0;
@@ -77,6 +79,10 @@ class ChatController extends ChangeNotifier {
   bool get cancelling => _cancelling;
   bool get running => folder.running;
   bool get hasMoreBefore => _hasMoreBefore;
+
+  /// Latest context occupancy for this session, or null when the host has
+  /// not reported a window/usage pair yet.
+  ContextUsage? get contextUsage => _contextUsage;
   String? get error => _error;
   List<TranscriptItem> get items => folder.items;
   PendingApproval? get pendingApproval => folder.pendingApproval;
@@ -124,6 +130,7 @@ class ChatController extends ChangeNotifier {
       _loaded = true;
       _error = null;
       _notifyNow();
+      unawaited(refreshContextUsage());
       _startFollow();
     } on ApiException catch (error) {
       _loading = false;
@@ -151,6 +158,41 @@ class ChatController extends ChangeNotifier {
     await load();
   }
 
+  /// Re-read the context occupancy for the composer ring.
+  ///
+  /// The host answers from its own event log, so this is cheap enough to call
+  /// on every turn boundary; a failure keeps the previous reading rather than
+  /// blanking the ring, because a stale number is more useful than none.
+  Future<void> refreshContextUsage() async {
+    if (_disposed) return;
+    final DeniaApi api;
+    try {
+      api = _apiProvider();
+    } catch (_) {
+      return;
+    }
+    try {
+      final usage = await api.contextUsage(sessionId);
+      if (_disposed) return;
+      if (usage == null && _contextUsage == null) return;
+      _contextUsage = usage;
+      _notifyNow();
+    } catch (_) {
+      // Connectivity problems surface through the follow stream; a failed
+      // probe must not raise a second, contradictory error banner.
+    }
+  }
+
+  /// Ask the host to compact now; the outcome arrives on the follow stream.
+  Future<String?> compactContext() async {
+    final DeniaApi api;
+    try {
+      api = _apiProvider();
+    } catch (error) {
+      return describeFailure(error);
+    }
+    return api.compactSession(sessionId);
+  }
   Future<void> loadOlder() async {
     if (_loading || !_hasMoreBefore || _oldestSeq <= 0) return;
     _loading = true;
@@ -531,6 +573,14 @@ class ChatController extends ChangeNotifier {
       case 'tool-output-chunk':
         _notifySoon();
         return;
+      case 'turn-end':
+      case 'compaction-summary':
+      case 'compaction-failed':
+        // The anchor moves only when a turn settles or a compaction lands, so
+        // these are the two moments worth a round trip.
+        _notifyNow();
+        unawaited(refreshContextUsage());
+        return;
       default:
         _notifyNow();
     }
@@ -662,6 +712,7 @@ class ChatController extends ChangeNotifier {
         continue;
       }
       try {
+        final started = DateTime.now();
         final result = await api.pollSessionEvents(sessionId, after: _lastSeq);
         if (generation != _pollGeneration) return;
         _connected = true;
@@ -674,7 +725,12 @@ class ChatController extends ChangeNotifier {
           final envelope = SessionEnvelope.fromJson(raw);
           if (envelope != null) _ingestEnvelope(envelope);
         }
-        await Future<void>.delayed(const Duration(seconds: 2));
+        // Long-poll returns as soon as an envelope exists; no fixed sleep.
+        final elapsed = DateTime.now().difference(started);
+        if (result.envelopes.isEmpty &&
+            elapsed < const Duration(milliseconds: 200)) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
       } on ApiException catch (error) {
         if (error.isAuthFailure) {
           _notifyAuthLost();
@@ -684,13 +740,13 @@ class ChatController extends ChangeNotifier {
         _connected = false;
         _error = error.message;
         _notifyNow();
-        await Future<void>.delayed(Duration(seconds: min(10, 2 + failures)));
+        await Future<void>.delayed(Duration(seconds: min(5, 1 + failures)));
       } catch (error) {
         failures += 1;
         _connected = false;
         _error = describeFailure(error);
         _notifyNow();
-        await Future<void>.delayed(Duration(seconds: min(10, 2 + failures)));
+        await Future<void>.delayed(Duration(seconds: min(5, 1 + failures)));
       }
     }
   }

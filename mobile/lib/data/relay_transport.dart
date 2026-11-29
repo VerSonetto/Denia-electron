@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../core/errors.dart';
@@ -17,10 +18,15 @@ class RelayTransport {
     this.onStateChanged,
   });
 
+  static const Duration _connectTimeout = Duration(seconds: 8);
+  static const Duration _handshakeTimeout = Duration(seconds: 8);
+  static const List<int> _reconnectMs = [300, 600, 1200, 2500, 5000, 8000];
+
   final String relayUrl;
   final String serverId;
   final Uint8List hostPublicKey;
   final void Function()? onStateChanged;
+  final Random _random = Random();
 
   WebSocket? _socket;
   HttpServer? _proxy;
@@ -28,11 +34,13 @@ class RelayTransport {
   RelayDecryptor? _decryptor;
   final Map<int, _ProxyStream> _streams = {};
   int _nextStreamId = 1;
+  int _socketGeneration = 0;
   bool _disposed = false;
   bool _connected = false;
   int _reconnectAttempt = 0;
   Timer? _reconnectTimer;
   Completer<void>? _ready;
+  Future<void>? _opening;
   Future<void> _sendQueue = Future<void>.value();
   Future<void> _receiveQueue = Future<void>.value();
   String? _baseUrl;
@@ -47,7 +55,7 @@ class RelayTransport {
   Future<void> connect() async {
     if (_disposed) throw TransportException('中继已关闭');
     if (_connected) return;
-    await _openSocket();
+    await _ensureOpen();
     if (_proxy == null) {
       final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       proxy.autoCompress = false;
@@ -57,8 +65,21 @@ class RelayTransport {
     }
   }
 
+  Future<void> _ensureOpen() {
+    final current = _opening;
+    if (current != null) return current;
+    final future = _openSocket();
+    late final Future<void> tracked;
+    tracked = future.whenComplete(() {
+      if (identical(_opening, tracked)) _opening = null;
+    });
+    _opening = tracked;
+    return tracked;
+  }
+
   Future<void> _openSocket() async {
     if (_disposed) throw TransportException('中继已关闭');
+    final generation = ++_socketGeneration;
     final handshake = await RelayClientHandshake.create();
     final publicKey = await handshake.publicKeyBytes();
     final uri = Uri.parse(relayUrl);
@@ -70,16 +91,23 @@ class RelayTransport {
     WebSocket socket;
     try {
       socket = await WebSocket.connect(target.toString())
-          .timeout(const Duration(seconds: 12));
-      socket.pingInterval = const Duration(seconds: 20);
+          .timeout(_connectTimeout);
+      socket.pingInterval = const Duration(seconds: 15);
     } catch (error) {
       throw TransportException('无法连接私有中继', error);
     }
+    if (_disposed || generation != _socketGeneration) {
+      await socket.close();
+      throw TransportException('中继连接已取消');
+    }
     _socket = socket;
     socket.listen(
-      (data) => _enqueueReceive(() => _receive(data, handshake, ready)),
-      onError: (Object error) => _fail(error),
-      onDone: _onSocketDone,
+      (data) => _enqueueReceive(
+        () => _receive(data, handshake, ready, generation),
+        generation,
+      ),
+      onError: (Object error) => _fail(error, socket),
+      onDone: () => _onSocketDone(socket),
       cancelOnError: true,
     );
     socket.add(
@@ -91,10 +119,15 @@ class RelayTransport {
       }),
     );
     try {
-      await ready.future.timeout(const Duration(seconds: 12));
+      await ready.future.timeout(_handshakeTimeout);
     } on TimeoutException {
-      _fail(TransportException('中继握手超时'));
+      _fail(TransportException('中继握手超时'), socket);
       throw TransportException('中继握手超时');
+    }
+    if (_disposed ||
+        generation != _socketGeneration ||
+        !identical(_socket, socket)) {
+      throw TransportException('中继连接已取消');
     }
     _connected = true;
     _reconnectAttempt = 0;
@@ -105,7 +138,9 @@ class RelayTransport {
     dynamic data,
     RelayClientHandshake handshake,
     Completer<void> ready,
+    int generation,
   ) async {
+    if (_disposed || generation != _socketGeneration) return;
     if (!ready.isCompleted) {
       if (data is! String) throw RelayCryptoException('握手帧必须是文本');
       final message = decodeJsonPayload(Uint8List.fromList(utf8.encode(data)));
@@ -113,6 +148,7 @@ class RelayTransport {
         throw RelayCryptoException('主机握手响应无效');
       }
       final keys = await handshake.finish(hostPublicKey);
+      if (_disposed || generation != _socketGeneration) return;
       _encryptor = RelayEncryptor(keys.clientToHost);
       _decryptor = RelayDecryptor(keys.hostToClient);
       ready.complete();
@@ -120,13 +156,14 @@ class RelayTransport {
     }
     if (data is! List<int>) throw RelayCryptoException('加密通道收到了文本帧');
     final plaintext = await _decryptor!.decrypt(Uint8List.fromList(data));
+    if (_disposed || generation != _socketGeneration) return;
     _dispatchFrame(decodeTunnelFrame(plaintext));
   }
 
-  void _enqueueReceive(Future<void> Function() task) {
+  void _enqueueReceive(Future<void> Function() task, int generation) {
     final next = _receiveQueue.then((_) => task());
     _receiveQueue = next.catchError((Object error) {
-      _fail(error);
+      if (generation == _socketGeneration) _fail(error);
     });
   }
 
@@ -176,12 +213,19 @@ class RelayTransport {
           lower == 'keep-alive' ||
           lower == 'transfer-encoding' ||
           lower == 'content-length' ||
-          lower == 'accept-encoding' ||
           lower == 'upgrade') {
         return;
       }
       headers[lower] = values.join(', ');
     });
+    // The tunnel compresses JSON/text before encryption. Dart's HttpClient
+    // already sends gzip when autoUncompress is on; keep that negotiation and
+    // fall back to gzip for clients that leave the header out.
+    final acceptEncoding = request.headers.value('accept-encoding');
+    headers['accept-encoding'] =
+        acceptEncoding == null || acceptEncoding.isEmpty
+        ? 'gzip'
+        : acceptEncoding;
     final method = request.method;
     final hasBody =
         request.contentLength > 0 || request.headers.chunkedTransferEncoding;
@@ -217,7 +261,11 @@ class RelayTransport {
   }
 
   Future<void> _sendFrame(int type, int streamId, [Uint8List? payload]) {
+    final generation = _socketGeneration;
     final next = _sendQueue.then((_) async {
+      if (generation != _socketGeneration) {
+        throw TransportException('中继连接已断开');
+      }
       final encryptor = _encryptor;
       final socket = _socket;
       if (encryptor == null ||
@@ -234,21 +282,34 @@ class RelayTransport {
     return next;
   }
 
-  void _onSocketDone() {
-    if (_disposed) return;
+  void _onSocketDone(WebSocket socket) {
+    if (_disposed || !identical(_socket, socket)) return;
+    _socket = null;
     _connected = false;
+    _encryptor = null;
+    _decryptor = null;
+    final ready = _ready;
+    if (ready != null && !ready.isCompleted) {
+      ready.completeError(TransportException('中继连接已断开'));
+    }
     _failStreams('中继连接已断开');
     onStateChanged?.call();
     _scheduleReconnect();
   }
 
-  void _fail(Object error) {
+  void _fail(Object error, [WebSocket? source]) {
     if (_disposed) return;
+    if (source != null && !identical(_socket, source)) return;
     _connected = false;
+    final socket = _socket;
+    _socket = null;
+    _encryptor = null;
+    _decryptor = null;
     final ready = _ready;
     if (ready != null && !ready.isCompleted) {
       ready.completeError(error);
     }
+    if (socket != null) unawaited(socket.close());
     _failStreams('中继错误：$error');
     onStateChanged?.call();
     if (_proxy != null) _scheduleReconnect();
@@ -264,12 +325,14 @@ class RelayTransport {
   void _scheduleReconnect() {
     if (_disposed || _reconnectTimer != null) return;
     _reconnectAttempt += 1;
-    final seconds = (1 << (_reconnectAttempt - 1).clamp(0, 5)).clamp(1, 30);
-    _reconnectTimer = Timer(Duration(seconds: seconds), () async {
+    final index = (_reconnectAttempt - 1).clamp(0, _reconnectMs.length - 1);
+    final base = _reconnectMs[index];
+    final delay = base + _random.nextInt(base ~/ 4 + 1);
+    _reconnectTimer = Timer(Duration(milliseconds: delay), () async {
       _reconnectTimer = null;
       if (_disposed || _connected) return;
       try {
-        await _openSocket();
+        await _ensureOpen();
         onStateChanged?.call();
       } catch (_) {
         _scheduleReconnect();
@@ -277,23 +340,46 @@ class RelayTransport {
     });
   }
 
+  /// Resume path: skip the remaining backoff and reconnect now. Safe to call
+  /// when a handshake is already in flight.
+  Future<void> wake() async {
+    if (_disposed || _connected) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempt = 0;
+    try {
+      await _ensureOpen();
+      onStateChanged?.call();
+    } catch (_) {
+      _scheduleReconnect();
+    }
+  }
+
   Future<void> reset() async {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _socketGeneration += 1;
+    _opening = null;
     final socket = _socket;
     _socket = null;
     _connected = false;
     _encryptor = null;
     _decryptor = null;
+    final ready = _ready;
+    if (ready != null && !ready.isCompleted) {
+      ready.completeError(TransportException('中继重连'));
+    }
     _failStreams('中继重连');
     await socket?.close();
     _reconnectAttempt = 0;
-    await _openSocket();
+    await _ensureOpen();
     onStateChanged?.call();
   }
 
   void dispose() {
     _disposed = true;
+    _socketGeneration += 1;
+    _opening = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _failStreams('中继已关闭');
@@ -329,8 +415,7 @@ class _ProxyStream {
         if (lower == 'connection' ||
             lower == 'keep-alive' ||
             lower == 'transfer-encoding' ||
-            lower == 'content-length' ||
-            lower == 'content-encoding') {
+            lower == 'content-length') {
           return;
         }
         if (value is String) {

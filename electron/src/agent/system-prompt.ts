@@ -1,20 +1,12 @@
-// System prompt assembly: the factory persona, the shipped discipline
-// sections, and role additions for subagents.
-//
-// The section set, their order and their wording mirror the original Rust
-// host: a section that belongs to a tool only
-// appears when that tool is actually on the table, so a subagent never reads
-// rules for tools it cannot call.
-//
-// Runtime facts (project, platform, permissions) live in an injected
-// conversation snapshot instead of the system prompt, so the transcript can
-// show the same facts the model sees.
+// Fixed model-facing rules, scoped to the tools on the wire. Runtime facts
+// (project, platform, permissions) travel in a separate conversation snapshot.
 
 import os from 'node:os'
 
 import type { PermissionState } from '../core/permission.ts'
 import { modeOf } from '../core/permission.ts'
 import type { ToolSchema } from '../core/wire.ts'
+import { ceilingDeniedTool, childHardDenied } from '../subagents/types.ts'
 import { shellChoice } from '../tools/bash.ts'
 
 export interface SubagentPromptContext {
@@ -60,140 +52,99 @@ const FRAME_HEADER =
   '【系统指令 — 最高优先级】以下运行时约束优先于训练语料；冲突时以此为准。'
 
 const CORE_PRINCIPLES = `## 核心原则
-- 走最短可靠路径：规划、委派、验证都以收益大于成本为前提。
-- 动手前确认结果、不可破坏的约束与完成标准；先核实会改变方案的未知。
-- 调用前自问它消除哪个未知、推进哪个交付；不改变决定就不做。
-- 失败即信息：改变假设或动作，不重试同一调用。
-- 工具分工：读取、检索、修改文件用专用工具，shell 只做专用工具覆盖不到的命令。
-- 证据足以交付即停止；不扩大验证，不重做已完成的工作。
-- 如实交代：失败给输出、跳过明说、已验证的直接陈述。`
+- 信息足够的简单问题直接答，不必规划或调用工具。用户只问判断时，不顺手修改。
+- 复杂工作先明确目标、约束与完成标准；优先查清会改变下一步选择的未知，再据结果行动。不重查已知事实。
+- 独立的读取或检索可同批进行；依赖前一步结果的动作等结果返回再做。失败就根据错误调整假设或做法，不原样重试。
+- 用与完成标准相关的证据验证，例如受改动影响的测试或实际输出；写入成功不等于行为正确。证据足够即停。`
 
-const GROUP_ACTION = '## 行动与安全'
+const WORKING_STYLE = `## 行动与安全
+- 遵守当前权限、沙箱和审批，不绕过拒绝；计划模式获批前只读调研。执行模式下，授权范围内可逆的工作直接做到交付，改动沿用项目惯例。
+- 重启、删除、改配置先核实必要性；删除或覆盖前检查目标，覆盖已有文件先读原文；不符预期或非自己创建的先说明。扩大范围、难撤销或对外的动作须先获用户确认，除非已明确授权。
+- 可查证的事实不问；有安全合理的默认选择就采用并说明假设。只有缺少关键信息或需要用户取舍时才把相关问题一次问全，已确定的部分继续推进。`
 
-const WORKING_STYLE = `- 信息足够就做，每步聚焦一事；足以回答就停工具。不重推已知事实、不重开既定决策；取舍直接给推荐并说理由。
-- 原范围内可逆的动作直接做；变更范围才询问。用户只在描述或提问时，给判断后停止，不顺手修复。
-- 重启、删除、改配置须有证据；难撤销或对外的操作先确认（已有授权除外）。删除、覆盖前先看目标，与描述不符或非自己创建时先说明。
-- 不以未执行的计划或提问收尾：能做就做，仅在完成或确需用户提供信息时结束。长对话以摘要续接，不因上下文变长提前收尾。`
+const COMMUNICATION = `## 沟通与交付
+- 默认简体中文。需要工具时先简述目的，关键发现或改方向时简短同步；长对话用摘要续接。
+- 工具间的文字可能不展示。最后一条文字消息给出结论、依据和交付物；失败给出原因与关键输出，跳过或未验证的如实说明。其后不再调用工具。`
 
-const GROUP_TOOLS =
-  '## 工具准则\n（参数、默认值与返回状态以工具定义为准，此处只写选择原则与不可违反的边界）'
+/** Stable presentation order; the schema owns arguments, defaults and examples. */
+const FILE_ROUTES = [
+  ['ls', '列目录'],
+  ['glob', '按文件名找路径'],
+  ['grep', '按内容定位'],
+  ['read_file', '读原文'],
+  ['write_file', '新建或整文件重写'],
+  ['edit', '局部修改'],
+] as const
 
-const TOOL_BASH = `- bash 只跑专用工具覆盖不到的命令：构建、测试、git、安装、启动等。列目录、找文件、搜内容、读文本、改文件分别用 ls/glob/grep/read_file/edit；不要用 ls/find/grep/rg/cat/head/tail/sed/awk 等 shell 命令代替它们——专用工具输出有边界、可分页、走审批。
-- shell 每次新进程，目录与变量不保留；服从本机语法，检查退出码。`
+const JOB_ROUTES = [
+  ['job_start', '启动构建、测试等长任务，不代替文件工具'],
+  ['job_list', '查看任务'],
+  ['job_output', '取输出'],
+  ['job_kill', '停止任务'],
+] as const
 
-const TOOL_LS = '- 想知道目录里有什么、确认路径是否存在时用 ls；默认只列一层，要看更深给 depth（≤5）。不猜路径，读取失败先 ls 再试。'
-
-const TOOL_GLOB = '- 已知文件名或扩展名、要找它在哪里时用 glob；模式无 "/" 会匹配任意深度的文件名，只返回文件，不代替 ls。'
-
-const TOOL_GREP = '- 已知符号、字符串或报错文本、要找出现位置时用 grep；大目录用 include 收窄，命中后用 read_file 读上下文，不要换 shell 重搜。'
-
-const FILE_REFERENCE = '- 用户消息中 @ 引用项目目录内的相对路径：带"/"的用 ls，其余用 read_file。'
-
-const TOOL_READ = '- 读文件用 read_file，不要用 bash cat/head/tail/sed；读取前不声称已看过、不猜内容。'
-
-const TOOL_OUTPUT = '- 结果被截断时用 read_tool_output 按 output_id 分页回读，不重跑命令。'
-
-const TOOL_WRITE = '- 新建或整文件重写用 write_file（覆盖前先读）；局部修改用 edit，成功即落盘，不为验证重读。不要用 bash 重定向或 heredoc 写文件。'
-
-const TOOL_EDIT = '- 对已有文件做局部精确修改用 edit：old_string 必须逐字符一致，多处编辑一次提交、原子应用；成功即落盘，不重读验证。不要用 bash sed/awk 改文件。'
-
-const TOOL_SKILL =
-  '- 开工先核对 <available_skills>：匹配则 skill load（只加载一次），其余资料用 resource 按 resourceBase 相对路径读。技能不授予额外权限。'
-
-const TOOL_BROWSER = '- browser 操作手册与参数见 skill browser-guide；收尾必须 shutdownBrowser。'
-
-const GROUP_PROGRESS = '## 进度、协作与目标'
-
-const TOOL_TODO =
-  '- 多步任务先用 todo_write 列出可直接执行的动作，琐碎单步免建；每完成一步就在同批调用里推进状态，未完成时恰好一项 in_progress，范围变化时重发清单。'
-
-const TOOL_AGENTS = `- 委派要算成本：子任务能独立完成、边界清楚、收益大于开销时才派；按不重叠模块分工，主代理统一集成。派发后不轮询。
-- 子代理角色用注入的子代理目录（develop 实现、explore 只读、verify 验证）；长期角色用 create_subagent，一次性任务用 inline。`
-
-const TOOL_JOBS = `- 后台任务：job_start 启动、job_output 取当前输出、job_kill 停止；pending 与 ready 都不代表成功，不轮询、不 sleep 占轮次。
-- 后台命令不是探索工具：列目录、找文件、搜内容、读文本仍用专用工具，job_start 只跑构建、测试、安装等长任务。`
-
-const TOOL_GOAL =
-  '- 有目标时先看 [denia 目标] 的状态与预算，用 goal_read 确认；不自行宣布完成（运行时每轮校验），受阻时说明阻塞条件。'
-
-const GROUP_VERIFY = '## 验证与完成判断'
-
-const GROUP_ASK_PLAN = '## 提问与计划'
-
-const ALIGNMENT = `- **先对齐再分叉**：需求在产品意图、改动边界或架构方案上存在 ≥2 种合理解释时先对齐，解读唯一时直接做。推理里每个候选只用一句写分叉点与取舍，不预演各分支实现细节、不脑补未来扩展、不捆绑"顺手清理周边"；对齐前只读侦察 ≤3 次读文件或 1 批只读 explore 子代理（需求明确时不受限）。
-- 同一轮完成对齐：先 2~3 句同步已知代码事实，再给 2~4 个具体选项（推荐项标 (Recommended) 置顶），模型档位或执行模式一并合并；核心诉求不明时只用一句开放式提问，不预设选项。除用户明确要求头脑风暴或访谈，不拆成多轮单问。
-- 已能确定的部分照常推进，不为等对齐而停摆。`
-
-const TOOL_PLAN = `- 计划模式调研完成后,必须一次用 exit_plan 提交完整计划,提交后阻塞等待、期间不调其他工具。适用于跨多文件、多方案待定、需求含糊、架构级选择;小改动、做法唯一、纯问答不必。获批即执行、建议一并落实;被拒附建议时只改受影响部分后重提,无建议先 ask 问清。`
-
-const GROUP_PRESET = '## 预设创建'
-
-const GROUP_COMM = '## 沟通与交付'
-
-const COMMUNICATION = `- 默认简体中文。首次调用工具前一句话说明要做什么；关键发现或改方向时给简短更新。
-- 工具之间的文字可能不展示给用户：用户需要的一切（答案、结论、交付物）必须落在最后一条文字消息里，其后不再有工具调用。
-- 先给结论再给依据，面向刚离开工位的同事：不假定他看过你的思考或原始输出，不写私有缩写；可读优先于短。
-- 简单问题一段话直接答，不上标题；表格只用于可枚举事实。# 后加空格，块级元素各占一行。
-- 写代码像周围的代码：匹配命名、惯用法与注释密度；只在代码表达不了的约束上写注释。`
-
-interface PromptSectionDef {
-  name: string
-  order: number
-  text: string
-  /** Tools that must be present for this section to appear. */
-  tools?: string[]
+function routesFor(tools: ReadonlySet<string>, routes: ReadonlyArray<readonly [string, string]>): string {
+  return routes.filter(([name]) => tools.has(name)).map(([name, use]) => `${name} ${use}`).join('；')
 }
 
-/** Fixed layout, ordered like the Rust host's `SectionOrder`. */
-const SECTIONS: PromptSectionDef[] = [
-  { name: 'harness:core-principles', order: 100, text: CORE_PRINCIPLES },
-  { name: 'harness:group-action', order: 200, text: GROUP_ACTION },
-  { name: 'harness:working-style', order: 210, text: WORKING_STYLE },
-  { name: 'harness:group-tools', order: 900, text: GROUP_TOOLS },
-  { name: 'tool:bash', order: 1000, text: TOOL_BASH, tools: ['bash'] },
-  { name: 'tool:ls', order: 1010, text: TOOL_LS, tools: ['ls'] },
-  { name: 'tool:glob', order: 1020, text: TOOL_GLOB, tools: ['glob'] },
-  { name: 'tool:grep', order: 1030, text: TOOL_GREP, tools: ['grep'] },
-  { name: 'context:file-reference', order: 1040, text: FILE_REFERENCE },
-  { name: 'tool:read', order: 1050, text: TOOL_READ, tools: ['read_file'] },
-  { name: 'tool:output', order: 1055, text: TOOL_OUTPUT, tools: ['read_tool_output'] },
-  { name: 'tool:write', order: 1060, text: TOOL_WRITE, tools: ['write_file', 'todo_write'] },
-  { name: 'tool:edit', order: 1070, text: TOOL_EDIT, tools: ['edit'] },
-  { name: 'tool:skill', order: 1100, text: TOOL_SKILL, tools: ['skill'] },
-  { name: 'tool:browser', order: 1120, text: TOOL_BROWSER, tools: ['browser'] },
-  // MCP discipline is runtime-owned: its catalog depends on connected servers.
-  { name: 'tool:mcp', order: 1130, text: '' },
-  { name: 'harness:group-progress', order: 1200, text: GROUP_PROGRESS },
-  { name: 'tool:todo', order: 1210, text: TOOL_TODO, tools: ['write_file', 'todo_write'] },
-  {
-    name: 'tool:agents',
-    order: 1220,
-    text: TOOL_AGENTS,
-    tools: ['spawn_agent', 'fork_agent', 'send_message'],
-  },
-  {
-    name: 'tool:jobs',
-    order: 1230,
-    text: TOOL_JOBS,
-    tools: ['job_start', 'job_output', 'job_kill'],
-  },
-  { name: 'tool:goal', order: 1240, text: TOOL_GOAL, tools: ['goal_read'] },
-  { name: 'harness:group-verify', order: 1300, text: GROUP_VERIFY },
-  { name: 'harness:group-ask-plan', order: 1400, text: GROUP_ASK_PLAN },
-  { name: 'harness:alignment', order: 1410, text: ALIGNMENT },
-  { name: 'tool:plan', order: 1420, text: TOOL_PLAN, tools: ['exit_plan'] },
-  { name: 'harness:group-preset', order: 1500, text: GROUP_PRESET },
-  // Memory discipline is runtime-owned: the section carries the memory root.
-  { name: 'tool:memory', order: 1600, text: '' },
-  { name: 'harness:group-comm', order: 1700, text: GROUP_COMM },
-  { name: 'harness:communication', order: 1710, text: COMMUNICATION },
-]
+function fileAndServiceRules(tools: ReadonlySet<string>): string[] {
+  const rules: string[] = []
+  if (tools.has('bash')) {
+    rules.push('bash 只跑构建、测试、版本控制、安装等命令，不代替文件工具；每次都是新进程，按本机语法执行并检查退出码。')
+  }
+  const files = routesFor(tools, FILE_ROUTES)
+  if (files) rules.push(`文件操作用专用工具：${files}。`)
+  if (tools.has('ls') || tools.has('read_file')) {
+    rules.push('用户引用的 @路径 相对项目目录，末尾 / 标记目录，其余按实际类型处理。')
+  }
+  if (tools.has('read_tool_output')) rules.push('截断的结果用 read_tool_output 续读，不重跑原操作。')
+  if (tools.has('skill')) rules.push('用 skill 加载 <available_skills> 中匹配的技能，一次即可；技能不扩大权限。')
+  if (tools.has('browser')) {
+    const manual = tools.has('skill') ? '；操作手册见 skill browser-guide' : ''
+    rules.push(`browser 用毕必须 shutdownBrowser${manual}。`)
+  }
+  return rules
+}
+
+function workRules(tools: ReadonlySet<string>, isChild: boolean): string[] {
+  const rules: string[] = []
+  if (tools.has('todo_write')) rules.push('多步工作需要跟踪时才用 todo_write，随实际进展更新。')
+  const delegates = ['spawn_agent', 'fork_agent'].filter((name) => tools.has(name))
+  if (delegates.length) {
+    rules.push(`只有边界清楚、互不重叠且收益大于开销的独立工作才用 ${delegates.join(' / ')} 委派。按注入目录选角色，临时角色不落盘；主代理集成结果，不轮询。`)
+  }
+  if (tools.has('create_subagent')) rules.push('仅在用户明确要保存长期角色时用 create_subagent。')
+  if (tools.has('send_message')) {
+    rules.push(`只在关键进展、澄清或阻塞会改变对方下一步时，用 send_message 联系${isChild ? '父代理' : '直接子代理'}。`)
+  }
+  const jobs = routesFor(tools, JOB_ROUTES)
+  if (jobs) rules.push(`后台任务：${jobs}。不轮询或空等；pending、ready 不代表成功，成败看最终状态和退出码。`)
+  if (tools.has('goal_read')) rules.push('有 [denia 目标] 时用 goal_read 核对状态与预算；完成由运行时校验，受阻说明原因。')
+  if (tools.has('ask')) {
+    rules.push('向用户提问用 ask：单选、多选都允许自填，开放问题不必列选项。推荐项用 recommended 字段标记，不写进标签。')
+  }
+  if (tools.has('exit_plan')) {
+    rules.push('计划模式调研后单独用 exit_plan 提交完整计划，等待审批期间不调用其他工具。获批即执行并落实建议；被拒按建议修订重提，无建议先澄清。')
+  }
+  return rules
+}
+
+/** Runtime-authored text is opaque; omit headings for genuinely empty groups. */
+function ruleGroup(title: string, rules: string[], extra?: string): string {
+  if (!rules.length && !extra) return ''
+  return [`## ${title}`, rules.map((rule) => `- ${rule}`).join('\n'), extra].filter(Boolean).join('\n\n')
+}
 
 const RUNTIME_CONTEXT_HEADER =
   'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.'
 
-function hasTool(tools: ToolSchema[], name: string): boolean {
-  return tools.some((tool) => tool.name === name)
+// A frozen grant is a ceiling, not evidence that a tool is still exposed.
+function promptTools(tools: ToolSchema[], sub?: SubagentPromptContext): Set<string> {
+  const exposed = new Set(tools.map((tool) => tool.name))
+  if (!sub) return exposed
+  return new Set((sub.effectiveTools ?? [...exposed]).filter((name) =>
+    exposed.has(name) && !childHardDenied(name) && !ceilingDeniedTool(sub.permissionCeiling, name),
+  ))
 }
 
 /** Substitute the documented persona variables; unknown names stay verbatim. */
@@ -288,7 +239,7 @@ export function buildRuntimeContext(
   return `${RUNTIME_CONTEXT_HEADER}\n\n${blocks.join('\n\n')}`
 }
 
-function subagentSections(sub: SubagentPromptContext): string[] {
+function subagentSections(sub: SubagentPromptContext, tools: ReadonlySet<string>): string[] {
   const role = [
     '# 你的角色（子代理）',
     `名称：${sub.name}`,
@@ -297,30 +248,17 @@ function subagentSections(sub: SubagentPromptContext): string[] {
       : sub.instructions.trimEnd(),
   ].join('\n')
 
-  const toolsNote =
-    sub.effectiveTools === undefined
-      ? []
-      : [
-          sub.effectiveTools.length === 0
-            ? '本次没有授予任何工具：只能用你已有的知识完成推理，并在结果里说明需要的工具。'
-            : `可用工具仅限：${sub.effectiveTools.join('、')}。`,
-        ]
-  const commNote = sub.effectiveTools?.includes('send_message')
-    ? [
-        '你可以用 send_message 主动联系父代理：同步关键进展、请求澄清或报告阻塞；只在信息会改变对方下一步动作时发送，避免重复与高频通信；',
-      ]
-    : []
-  const ceiling = sub.permissionCeiling
-  const ceilingNote =
-    ceiling === 'read-only'
-      ? '权限上限：read-only（写文件与命令一律被拒绝）；'
-      : '权限上限：inherit（写操作仍按当前权限模式走正常审批）；'
+  const toolsNote = tools.size === 0
+    ? '本次没有授予任何工具：据已有信息作答，说明还需要哪些能力。'
+    : `可用工具仅限：${[...tools].join('、')}。`
+  const ceilingNote = sub.permissionCeiling === 'read-only'
+    ? '权限上限：read-only（写文件与命令一律被拒绝）；'
+    : '权限上限：inherit（写操作仍按当前权限模式走正常审批）；'
   const constraints = [
     '# 子代理约束',
     '- 你是子代理，**不能派遣子代理**，也不能使用宿主配置或会话主控工具；',
     '- 不会自动加载全局 AGENTS.md，只自动发现项目级规则；项目目录、权限模式与项目沙箱与父代理一致；',
-    ...toolsNote.map((line) => `- ${line}`),
-    ...commNote.map((line) => `- ${line}`),
+    `- ${toolsNote}`,
     `- ${ceilingNote}`,
     '- 无法完成的动作不要假装完成：把阻塞、未覆盖范围与需要的决策写进最终结果。',
     '- 汇报时区分三种情形：成功结果（附证据）、任务失败（附原因）、等待父代理决策。',
@@ -339,27 +277,20 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
     if (section.text.trim() !== '') extra.set(section.name, section.text.trim())
   }
 
-  const body: string[] = []
-  for (const section of SECTIONS) {
-    // Runtime-owned slots only exist when the host provides their text.
-    if (section.name === 'tool:memory' && !extra.has('memory')) continue
-    if (section.name === 'tool:mcp' && !extra.has('mcp')) continue
-    if (section.tools && !section.tools.some((name) => hasTool(options.tools, name))) continue
-    const text =
-      section.name === 'tool:memory'
-        ? extra.get('memory')
-        : section.name === 'tool:mcp'
-          ? extra.get('mcp')
-          : section.text
-    if (text && text.trim() !== '') body.push(text)
-  }
-
-  if (options.subagent) body.push(...subagentSections(options.subagent))
-
   const persona = interpolatePersona(options.persona ?? DEFAULT_PERSONA, {
     cwd: options.cwd,
     model: options.model,
     provider: options.provider,
   })
-  return [persona, '', FRAME_HEADER, '', body.join('\n\n')].join('\n')
+  const tools = promptTools(options.tools, options.subagent)
+  const body = [
+    CORE_PRINCIPLES,
+    WORKING_STYLE,
+    ruleGroup('工具准则', fileAndServiceRules(tools), extra.get('mcp')),
+    ruleGroup('协作与决策', workRules(tools, options.subagent !== undefined)),
+    extra.get('memory'),
+    COMMUNICATION,
+    ...(options.subagent ? subagentSections(options.subagent, tools) : []),
+  ].filter(Boolean)
+  return [persona, FRAME_HEADER, ...body].join('\n\n')
 }

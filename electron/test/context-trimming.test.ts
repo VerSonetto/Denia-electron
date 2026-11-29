@@ -145,7 +145,9 @@ test('a cleared result drops the read stamp that pointed at it', () => {
   const readState = new ReadStateStore()
   readState.remember('k', { callId: 'c1', seq: 3, stamp: { mtimeMs: 1, size: 2 } })
   assert.equal(readState.isUnchanged('k', { mtimeMs: 1, size: 2 }), true)
-  readState.forgetCalls(['c1'])
+  readState.remember('new', { callId: 'c1', seq: 8, stamp: { mtimeMs: 1, size: 2 } })
+  readState.forgetResults([3])
+  assert.equal(readState.isUnchanged('new', { mtimeMs: 1, size: 2 }), true, 'same call id in a later step is still visible')
   assert.equal(readState.isUnchanged('k', { mtimeMs: 1, size: 2 }), false)
 })
 

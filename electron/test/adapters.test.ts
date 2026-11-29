@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import test from 'node:test'
 
-import type { StreamChunk } from '../src/core/wire.ts'
+import { deriveHistory } from '../src/agent/history.ts'
+import type { ChatMessage, ContentBlock, StreamChunk } from '../src/core/wire.ts'
 import {
   applyAnthropicMessageCaching,
   normalizePromptCacheKey,
@@ -471,6 +472,193 @@ const responsesStream = (): string =>
       response: { status: 'completed', usage: { input_tokens: 3, output_tokens: 2 } },
     }),
   ].join('')
+
+function settledBlocks(chunks: StreamChunk[]): ContentBlock[] {
+  return chunks.filter((chunk) => chunk.type === 'block-end').map((chunk) => chunk.block)
+}
+
+const replayBlock = (protocol: string, payload: unknown, text = ''): ContentBlock => ({
+  type: 'reasoning', text, replay: { protocol, payload },
+})
+
+/** Settle the first stream exactly as the loop does, add its tool result, then send that history. */
+async function toolRoundTrip(protocol: 'openai-responses' | 'anthropic-messages', firstStep: string) {
+  const captured: Captured = { path: '', body: {} }
+  let requests = 0
+  const mock = await startMock(() => {
+    if (++requests === 1) return firstStep
+    return protocol === 'openai-responses' ? responsesStream() : anthropicStream()
+  }, captured)
+  try {
+    const request = {
+      provider: provider(protocol, mock.baseURL), model: 'mock-1', reasoningEffort: 'low',
+      tools: [{ name: 'lookup', description: 'lookup', parameters: { type: 'object' } }],
+    }
+    const user = { seq: 1, time: 1, type: 'user-message', injected: false, text: 'look it up' } as const
+    const chunks = await collect(streamFor({ ...request, messages: deriveHistory([user]) }))
+    assert.deepEqual(chunks.find((chunk) => chunk.type === 'finish')?.reason, { kind: 'tool-calls' })
+    const blocks = settledBlocks(chunks)
+    const call = blocks.find((block) => block.type === 'tool-call')
+    assert.ok(call)
+    const history = deriveHistory([
+      user,
+      { seq: 2, time: 2, type: 'assistant-message', turn: 1, step: 1, blocks },
+      { seq: 3, time: 3, type: 'tool-result', turn: 1, step: 1, call_id: call.id, content: 'found', is_error: false },
+    ])
+    await collect(streamFor({ ...request, messages: history }))
+    assert.equal(requests, 2)
+    return { chunks, blocks, history, body: captured.body }
+  } finally {
+    await mock.close()
+  }
+}
+
+const responseItem = (phase: 'added' | 'done', output_index: number, item: unknown) =>
+  sse({ type: `response.output_item.${phase}`, output_index, item })
+
+test('openai-responses replays native reasoning items once in source order across a tool step', async () => {
+  const protocol = 'openai-responses'
+  const opaque = { type: 'reasoning', id: 'rs_opaque', encrypted_content: 'cipher-A', summary: [] }
+  const visible = {
+    type: 'reasoning', id: 'rs_visible', encrypted_content: 'cipher-B',
+    summary: [{ type: 'summary_text', text: 'visible' }], status: 'completed',
+  }
+  const doneOnly = { type: 'reasoning', id: 'rs_done', encrypted_content: 'cipher-C' }
+  const plain = { type: 'reasoning', id: 'rs_plain', summary: [{ type: 'summary_text', text: 'UI only' }] }
+  const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '{}' }
+  const { chunks, blocks, history, body } = await toolRoundTrip(protocol, [
+    responseItem('added', 0, { type: 'reasoning', id: opaque.id }),
+    responseItem('added', 1, { type: 'reasoning', id: visible.id }),
+    sse({ type: 'response.reasoning_summary_text.delta', output_index: 1, delta: 'vis' }),
+    sse({ type: 'response.reasoning_summary_text.delta', item_id: visible.id, delta: 'ible' }),
+    // Completion order differs from first appearance. Neither spelling of the delta key opens a sibling.
+    responseItem('done', 1, visible),
+    responseItem('done', 0, opaque),
+    responseItem('done', 2, doneOnly),
+    sse({ type: 'response.reasoning_summary_text.delta', output_index: 3, delta: 'UI only' }),
+    responseItem('done', 3, plain),
+    responseItem('added', 4, { ...call, arguments: '' }),
+    responseItem('done', 4, call),
+    sse({ type: 'response.completed', response: { status: 'completed' } }),
+  ].join(''))
+
+  assert.deepEqual(body.input, [
+    { role: 'user', content: [{ type: 'input_text', text: 'look it up' }] },
+    opaque, visible, doneOnly,
+    { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'found' },
+  ])
+  assert.deepEqual(blocks, [
+    replayBlock(protocol, opaque), replayBlock(protocol, visible, 'visible'), replayBlock(protocol, doneOnly),
+    { type: 'reasoning', text: 'UI only' },
+    { type: 'tool-call', id: 'call_1', name: 'lookup', arguments: '{}' },
+  ])
+  assert.deepEqual(chunks.filter((chunk) => chunk.type === 'reasoning-delta').map((c) => [c.index, c.text]),
+    [[1, 'vis'], [1, 'ible'], [3, 'UI only']])
+  assert.equal(history[1]?.reasoningContent, 'visibleUI only')
+  assert.deepEqual(body.include, ['reasoning.encrypted_content'])
+  assert.equal(body.store, false)
+  assert.deepEqual(body.reasoning, { effort: 'low' })
+})
+
+test('openai-responses accepts a done-only native reasoning item without fabricating visible text', async () => {
+  const item = { type: 'reasoning', id: 'rs_only', encrypted_content: 'cipher', summary: [] }
+  const mock = await startMock(() => responseItem('done', 0, item) +
+    sse({ type: 'response.completed', response: { status: 'completed' } }), { path: '', body: {} })
+  try {
+    const chunks = await collect(streamFor({
+      provider: provider('openai-responses', mock.baseURL), model: 'mock-1',
+      messages: [{ role: 'user', content: 'hi' }], tools: [],
+    }))
+    assert.deepEqual(chunks, [
+      { type: 'block-start', index: 0, block_type: 'reasoning' },
+      { type: 'block-end', index: 0, block: replayBlock('openai-responses', item) },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  } finally {
+    await mock.close()
+  }
+})
+
+test('anthropic-messages replays signed and redacted native reasoning blocks once across a tool step', async () => {
+  const protocol = 'anthropic-messages'
+  const signedA = { type: 'thinking', thinking: 'first pass', signature: 'sig-A' }
+  const signedB = { type: 'thinking', thinking: 'second', signature: 'sig-B' }
+  const redactedA = { type: 'redacted_thinking', data: 'opaque-A' }
+  const redactedB = { type: 'redacted_thinking', data: 'opaque-B' }
+  const event = (type: string, fields = {}) => sse({ type, ...fields }, type)
+  const start = (index: number, content_block: unknown) => event('content_block_start', { index, content_block })
+  const delta = (index: number, delta: unknown) => event('content_block_delta', { index, delta })
+  const stop = (index: number) => event('content_block_stop', { index })
+  const { blocks, history, body } = await toolRoundTrip(protocol, [
+    event('message_start', { message: { usage: { input_tokens: 8 } } }),
+    start(0, { type: 'thinking', thinking: 'first ', signature: '' }),
+    delta(0, { type: 'thinking_delta', thinking: 'pass' }),
+    delta(0, { type: 'signature_delta', signature: 'sig-' }), delta(0, { type: 'signature_delta', signature: 'A' }), stop(0),
+    start(1, redactedA), stop(1),
+    start(2, { type: 'thinking', thinking: '' }), delta(2, { type: 'thinking_delta', thinking: 'second' }),
+    delta(2, { type: 'signature_delta', signature: 'sig-B' }), stop(2),
+    start(3, redactedB), stop(3),
+    start(4, { type: 'tool_use', id: 'call_1', name: 'lookup', input: {} }),
+    delta(4, { type: 'input_json_delta', partial_json: '{}' }), stop(4),
+    event('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 8 } }), event('message_stop'),
+  ].join(''))
+
+  const cache_control = { type: 'ephemeral' }
+  assert.deepEqual(body.messages, [
+    { role: 'user', content: [{ type: 'text', text: 'look it up' }] },
+    { role: 'assistant', content: [signedA, redactedA, signedB, redactedB,
+      { type: 'tool_use', id: 'call_1', name: 'lookup', input: {}, cache_control }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'found', cache_control }] },
+  ])
+  assert.deepEqual(blocks, [
+    replayBlock(protocol, signedA, 'first pass'), replayBlock(protocol, redactedA),
+    replayBlock(protocol, signedB, 'second'), replayBlock(protocol, redactedB),
+    { type: 'tool-call', id: 'call_1', name: 'lookup', arguments: '{}' },
+  ])
+  assert.equal(history[1]?.reasoningContent, 'first passsecond')
+  assert.deepEqual(body.thinking, { type: 'enabled', budget_tokens: 4096 })
+})
+
+test('native reasoning replay filters foreign and unencrypted history without changing Completions opt-in', async () => {
+  const responses = { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'cipher' }
+  const signed = { type: 'thinking', thinking: 'visible', signature: 'sig' }
+  const redacted = { type: 'redacted_thinking', data: 'opaque' }
+  const messages: ChatMessage[] = [
+    { role: 'user', content: 'start' },
+    { role: 'assistant', content: '', reasoningContent: 'visible', reasoningReplay: [
+      { protocol: 'openai-responses', payload: responses },
+      { protocol: 'openai-responses', payload: { ...responses, id: 'empty', encrypted_content: '' } },
+      { protocol: 'openai-responses', payload: { type: 'reasoning', id: 'missing', summary: [] } },
+      { protocol: 'anthropic-messages', payload: signed },
+      { protocol: 'anthropic-messages', payload: redacted },
+      // A payload shaped like a native item still must not cross a protocol boundary.
+      { protocol: 'anthropic-messages', payload: { ...responses, id: 'foreign' } },
+      { protocol: 'openai-responses', payload: { ...signed, signature: 'foreign' } },
+    ] },
+    { role: 'user', content: 'continue' },
+  ]
+  const captured: Captured = { path: '', body: {} }
+  const mock = await startMock((path) => path.endsWith('/responses') ? responsesStream()
+    : path.endsWith('/messages') ? anthropicStream() : chatStream(), captured)
+  try {
+    const request = { model: 'mock-1', messages, tools: [], reasoningEffort: 'medium' }
+    await collect(streamFor({ ...request, provider: provider('openai-responses', mock.baseURL) }))
+    assert.deepEqual((captured.body.input as Record<string, unknown>[]).filter((part) => part.role !== 'user'), [responses])
+    await collect(streamFor({ ...request, provider: provider('anthropic-messages', mock.baseURL) }))
+    // An assistant containing only replay blocks is still a cache candidate; neither block may be decorated.
+    assert.deepEqual((captured.body.messages as { content: unknown[] }[])[1]?.content, [signed, redacted])
+    for (const replayReasoning of [false, true]) {
+      await collect(streamFor({ ...request, provider: provider('openai-completions', mock.baseURL, { replayReasoning }) }))
+      assert.deepEqual((captured.body.messages as unknown[])[1], {
+        role: 'assistant', content: null, ...(replayReasoning ? { reasoning_content: 'visible' } : {}),
+      })
+      assert.equal(captured.body.reasoning_effort, 'medium')
+    }
+  } finally {
+    await mock.close()
+  }
+})
 
 test('anthropic-messages spends breakpoints on head anchors and the message tail', async () => {
   const captured: Captured = { path: '', body: {} }

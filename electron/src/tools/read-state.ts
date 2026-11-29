@@ -42,12 +42,12 @@ export class ReadStateStore {
   }
 
   /** A cleared tool result can no longer be referenced. */
-  forgetCalls(callIds: Iterable<string>): number {
-    const wanted = new Set(callIds)
+  forgetResults(seqs: Iterable<number>): number {
+    const wanted = new Set(seqs)
     if (wanted.size === 0) return 0
     let removed = 0
     for (const [key, entry] of this.entries) {
-      if (!wanted.has(entry.callId)) continue
+      if (!wanted.has(entry.seq)) continue
       this.entries.delete(key)
       removed += 1
     }

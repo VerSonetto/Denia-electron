@@ -695,6 +695,21 @@ export class SubagentRuntime {
     this.cleanJobs(target)
   }
 
+  /**
+   * Stop every running descendant before its owner's files are restored.
+   * A child that keeps writing after a rewind would silently undo the restore.
+   */
+  cancelRunning(owner: string): void {
+    for (const child of this.descendants(owner)) {
+      if (!this.port.isRunning(child.id)) continue
+      try {
+        this.interrupt(owner, child.id)
+      } catch {
+        this.port.cancel(child.id)
+      }
+    }
+  }
+
   ensureRemovable(owner: string): void {
     if (this.descendants(owner).some((child) => this.port.isRunning(child.id))) {
       throw new Error('仍有运行中或待处理的子代理，请先停止后再删除会话')
@@ -1337,6 +1352,8 @@ function pendingInteractions(events: Envelope[]): {
   for (const event of events.slice(start)) {
     if (event.type === 'approval-asked') approvals.add(event.request_id)
     else if (event.type === 'approval-decided') approvals.delete(event.request_id)
+    else if (event.type === 'ask-requested') asks.add(event.request_id)
+    else if (event.type === 'ask-resolved') asks.delete(event.request_id)
     else if (event.type === 'turn-end') result = event.reason.kind
   }
   return { approvals: approvals.size, asks: asks.size, result }

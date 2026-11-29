@@ -7,7 +7,7 @@
 import path from 'node:path'
 import fs from 'node:fs'
 
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, shell } from 'electron'
 import type { WebContents } from 'electron'
 
 import { startHost } from './host/server.ts'
@@ -16,6 +16,38 @@ import { startHost } from './host/server.ts'
 // 开始菜单快捷方式的那个一致,而且要在任何窗口创建之前设好,否则任务栏和
 // 任务管理器会继续按 Electron 的默认身份显示应用。
 app.setAppUserModelId('dev.denia.app')
+
+/**
+ * Remote access needs the host machine awake: if Windows suspends it, the
+ * listener, relay and SSE streams all disappear. `prevent-app-suspension`
+ * blocks system sleep while still allowing the display to turn off. The
+ * blocker is reference-counted by Electron and released on quit.
+ */
+let sleepBlockerId: number | null = null
+
+function setKeepAwake(active: boolean): void {
+  try {
+    if (active) {
+      if (sleepBlockerId !== null && powerSaveBlocker.isStarted(sleepBlockerId)) return
+      if (sleepBlockerId !== null) {
+        if (powerSaveBlocker.isStarted(sleepBlockerId)) powerSaveBlocker.stop(sleepBlockerId)
+        sleepBlockerId = null
+      }
+      sleepBlockerId = powerSaveBlocker.start('prevent-app-suspension')
+      console.log('[denia] remote access listening; system sleep blocked')
+      return
+    }
+    if (sleepBlockerId === null) return
+    if (powerSaveBlocker.isStarted(sleepBlockerId)) powerSaveBlocker.stop(sleepBlockerId)
+    sleepBlockerId = null
+    console.log('[denia] remote access stopped; system sleep allowed')
+  } catch (error) {
+    console.warn(
+      '[denia] powerSaveBlocker unavailable:',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+}
 
 const WINDOW_TITLE = 'Denia'
 const WINDOW_SIZE = { width: 1280, height: 860 }
@@ -153,6 +185,7 @@ async function main(): Promise<void> {
     ...(process.env.DENIA_HOST ? { host: process.env.DENIA_HOST } : {}),
     port: Number(process.env.DENIA_PORT ?? DEFAULT_PORT),
     projectsRoot: projectsRoot(),
+    sleepBlocker: { setActive: setKeepAwake },
   })
 
   mainWindow = await windowPromise
@@ -226,4 +259,8 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   app.quit()
+})
+
+app.on('will-quit', () => {
+  setKeepAwake(false)
 })

@@ -13,6 +13,8 @@
 
 远程端口默认是主端口 + 1（主端口 43655 → 远程 43656）。两个端口分开是因为 Windows 上 `0.0.0.0:43655` 与 `127.0.0.1:43655` 会争用同一地址。
 
+远程监听开启期间，Electron 主进程用 `powerSaveBlocker`（`prevent-app-suspension`）阻止系统休眠，避免手机连着时电脑睡眠导致监听、中继和 SSE 全部断开；显示器仍可关闭。关闭远程访问或退出应用立即释放。headless 的 `node scripts/serve.ts` 没有 Electron 主进程，不启用该保护。
+
 ## 2. 认证
 
 | 场景 | 凭证 |
@@ -140,10 +142,17 @@ POST /api/remote/redeem
 - 每个客户端一条独立数据 WebSocket；中继只做字节转发，最多 16 个并发客户端、每分钟 60 次连接。
 - 宿主端把每个 HTTP 请求拆成 `HttpRequest` / `HttpBody` / `StreamEnd` 帧，响应用
   `HttpResponse` / `HttpBody` / `StreamEnd`；SSE 靠逐块转发，不在中继缓冲完整响应。
+- 客户端声明 `Accept-Encoding: gzip` 时，宿主对 JSON / 普通文本响应先 gzip 再加密
+  （SSE 除外）；客户端本地代理需透传 `Content-Encoding` 让 HTTP 客户端自动解压。
 - 帧上限 64 KiB 明文；请求体上限 4 MiB；等待宿主数据通道最多 15 秒；路径只允许 `/api` 与 `/api/*`。
 - 回环转发是鉴权上的危险点：宿主给中继请求加每次进程随机的 `x-denia-relay-proof`，
   服务端在路由前消费并删除；带 proof 的回环请求按远程来源处理，必须带设备令牌。
-- 中继断开时宿主指数退避重连；客户端也重连。手机连续几次事件流失败后会重新探测所有候选地址。
+- 中继断开时宿主从 250 ms 起指数退避（上限 8 s）重连；宿主的 control/data WebSocket
+  每 20 s ping 一次，半个死连接会在一个间隔内被替换。客户端也重连，并在回到前台时
+  立即重连而不是等待退避。手机连续几次事件流失败后会重新探测所有候选地址。
+- `/api/events/poll` 与 `/api/sessions/:id/follow/poll` 是**事件驱动长轮询**：`wait` 上限
+  30 秒，新事件到达时宿主立即返回，不做 250 ms 定时扫描。SSE 被中间层缓冲时客户端
+  应改用 `wait=25`，而不是固定间隔短轮询。
 - Cloudflare 可能删除 Quick Tunnel 而本地 cloudflared 进程仍存活。宿主会检查日志中的
   `Tunnel not found`，自动重建隧道并把新地址写回 `remote.json`/`relay.json`，避免继续发出已失效的二维码地址。
 - `/api/remote/status` 只对已认证设备返回 `relayCandidate`；未认证远程只能看到 `serverId`。
@@ -169,8 +178,8 @@ POST /api/remote/redeem
 1. **令牌存储**：Android Keystore（如 `EncryptedSharedPreferences`）、iOS Keychain（`kSecAttrAccessibleAfterFirstUnlock`）。不要放 SharedPreferences / UserDefaults 明文。
 2. **多候选地址**：把整组 `candidates` 存下来，连不上就逐个降级；同时定期用 `/api/remote/status` 复核 `serverId`。
 3. **明文传输**：局域网 HTTP 是可用但**不保密**的。跨公网必须走 HTTPS（反向代理或隧道），否则令牌在链路上是明文。Android 需要在网络安全配置里为局域网地址开 `cleartextTrafficPermitted`；iOS 需要 `NSAllowsLocalNetworking`。
-4. **事件流**：`/api/events` 是 SSE，用支持自定义请求头的 HTTP 客户端（OkHttp / URLSession）而不是平台 EventSource —— 后者不能加 `Authorization`。
-5. **重连**：令牌被吊销会直接 401，不要重试；其余失败按指数退避重试。
+4. **事件流**：`/api/events` 是 SSE，用支持自定义请求头的 HTTP 客户端（OkHttp / URLSession）而不是平台 EventSource —— 后者不能加 `Authorization`。若中间转发层缓冲 SSE（首帧迟迟不到），改走 `/api/events/poll?after=…&wait=25` 与 `/api/sessions/:id/follow/poll?after=…&wait=25`；服务端会在事件到达时立即返回。
+5. **重连**：令牌被吊销会直接 401，不要重试；其余失败按短指数退避重试，回到前台立即重建连接。多候选地址不必串行等超时：可让首选地址先跑、其余地址错开几百毫秒并行探测，第一个通过 `serverId` 校验的胜出。
 6. **配对二维码**：扫码后只需解析 `denia://connect?v=2&p=…`，不要自己拆 payload —— 把整条链接交给 `/api/remote/redeem` 的 `link` 字段，格式只由服务端定义。
 
 ## 8. 服务端文件

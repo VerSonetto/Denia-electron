@@ -16,7 +16,9 @@ Denia 的 Android 远程客户端，用 Flutter 编写。手机通过桌面端�
 - 审批：`approval-asked` 卡片直接回到手机，支持允许一次 / 本会话允许 / 拒绝。
 - 权限档位：只读、自动编辑、计划、自动审批、完全访问；改动立即在桌面端生效。
 - 模型：读取 `/api/llm/catalog`，按会话选择模型，也可沿用桌面端默认。
-- 断线：SSE 指数退避重连；连续失败会重新探测 LAN / 私有中继 / 隧道候选；令牌被撤销时停止重试并回到配对页。
+- 断线：SSE 指数退避重连；SSE 被中间层缓冲时改用 25 秒长轮询（服务端事件到达即返回），不再每 2–3 秒短轮询；连续失败会并行探测 LAN / 私有中继 / 隧道候选，首个通过身份校验的地址胜出；令牌被撤销时停止重试并回到配对页。
+- 重连：中继 WebSocket 从 300 ms 起退避（上限 8 s）；回到前台立即唤醒中继并重建 SSE，不等退避计时器。
+- 带宽：中继对 JSON / 文本响应按 `Accept-Encoding: gzip` 压缩后再加密，长会话历史和大目录明显少传字节。
 - 安全存储：设备令牌与安装 id 只写入 Android Keystore 支持的 `flutter_secure_storage`，不落 SharedPreferences。
 
 ## 目录
@@ -43,6 +45,9 @@ test/             纯逻辑单测 + 本地 HttpServer 协议测试 + 首屏 widg
   `test/relay_crypto_test.dart` 固定了密钥派生方向、计数器与篡改拒绝。
 - `SseParser` 是增量解析器，支持分块、CRLF 跨包、多行 data、注释与 `retry:`；`/api/sessions/:id/follow` 和 `/api/events` 共用它。
 - `ToolGroupView` 把连续 3 个以上工具调用收成一行，展开后以细线串联；`MarkdownView` 缓存解析树，流式重建不重复解析未变消息。
+- 流式渲染分三层，与桌面端控制台同构：`stream_reveal`（纯函数：段落边界、围栏/表格安全点、字符积分、排空速率）、`reveal_pumps`（把增量喂进揭示节奏）、`stream_follow`（二阶阻尼弹簧跟随、预留落底空间、闭环背压、按读者滚动判定归属）。正文按段落揭示，从不切进未闭合的代码围栏或表格；思考正文按字符匀速吐出。
+- 正文与思考用不同的揭示单位：Markdown 必须成段出现，否则半个围栏会让解析器重写读者已读的文字；思考是纯文本，逐字节奏恰好是「还在想」的信号。思考块折叠时显示最后一行摘要，展开后在自己的 260px 框内吸底跟随，长推理不会把答复顶出屏幕。
+- 思考耗时由 `assistant-chunk` 的 `block-start`/`block-end` 事件时间测量，并跨 `assistant-message` 的整块替换保留，定稿后显示真实秒数而不是「持续了几秒」。
 - `TranscriptFolder` 把 append-only 事件折叠为 UI 行：`assistant-chunk` 只用于实时预览，`assistant-message` 是最终权威；工具调用/结果按 `call_id` 配对；`approval-asked`/`approval-decided` 维护待审批状态。
 
 ## 开发
@@ -111,7 +116,7 @@ reasoning / todo_write / bash 工具卡 → 最终回复全部经 relay 实时�
 
 ## 已知限制
 
-- App 在后台时系统可能挂起 SSE；回到前台会重建尾部流并补齐事件。没有接入 FCM 推送。
+- App 在后台时系统可能挂起 SSE；回到前台会立即唤醒中继并重建尾部流、补齐事件。没有接入 FCM 推送。
 - 一次只连接一台电脑；切换时根页面会重新连接。
 - 解锁依赖设备系统锁屏；未额外加生物识别。
 - release 构建目前沿用 debug 签名，正式分发前需要配置自己的 keystore。

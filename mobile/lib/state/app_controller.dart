@@ -18,6 +18,39 @@ import '../models/session.dart';
 
 enum AppPhase { booting, unpaired, connecting, online, offline, authLost }
 
+class _CandidateConnection {
+  _CandidateConnection({
+    required this.candidate,
+    required this.api,
+    required this.status,
+    this.transport,
+  });
+
+  final PairingCandidate candidate;
+  final DeniaApi api;
+  final RemoteStatus status;
+  final RelayTransport? transport;
+
+  void dispose() {
+    api.dispose();
+    transport?.dispose();
+  }
+}
+
+class _AuthLostException implements Exception {
+  _AuthLostException(this.message);
+
+  final String message;
+}
+
+class _NoCandidateException implements Exception {
+  _NoCandidateException(this.lastFailure);
+
+  final Object? lastFailure;
+}
+
+class _ConnectCancelled implements Exception {}
+
 /// Owns the paired-server list, the active connection, and host-wide lists.
 class AppController extends ChangeNotifier with WidgetsBindingObserver {
   AppController({
@@ -48,6 +81,9 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Set<String> _runningIds = <String>{};
   List<ProjectRecord> _projects = const [];
   ModelCatalog? _catalog;
+  String? _catalogError;
+  Future<ModelCatalog?>? _catalogFuture;
+  int _catalogGeneration = 0;
   bool _sessionsLoading = false;
 
   StreamSubscription<SseFrame>? _globalSub;
@@ -61,6 +97,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   int _globalPollGeneration = 0;
   int _globalSeq = 0;
   int _globalFailures = 0;
+  int _connectGeneration = 0;
+  Completer<_CandidateConnection>? _pendingConnect;
   bool _failoverInFlight = false;
   bool _observingLifecycle = false;
 
@@ -74,6 +112,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Set<String> get runningIds => Set.unmodifiable(_runningIds);
   List<ProjectRecord> get projects => List.unmodifiable(_projects);
   ModelCatalog? get catalog => _catalog;
+  String? get catalogError => _catalogError;
   bool get sessionsLoading => _sessionsLoading;
   bool get online => _phase == AppPhase.online && _api != null;
   bool get connecting => _phase == AppPhase.connecting;
@@ -226,6 +265,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         .where((server) => server.serverId != serverId)
         .toList(growable: false);
     if (_activeServer?.serverId == serverId) {
+      _connectGeneration += 1;
+      _cancelPendingConnect();
       _stopGlobalEvents();
       _api?.dispose();
       _api = null;
@@ -235,7 +276,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       _sessions = const [];
       _runningIds = <String>{};
       _projects = const [];
-      _catalog = null;
+      _resetCatalog();
       if (_servers.isEmpty) {
         _phase = AppPhase.unpaired;
       } else {
@@ -339,147 +380,201 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _connectTo(PairedServer server) async {
     if (_disposed) return false;
+    _cancelPendingConnect();
+    final generation = ++_connectGeneration;
     _stopGlobalEvents();
     _api?.dispose();
     _api = null;
     _relayTransport?.dispose();
     _relayTransport = null;
+    final sameServer = _activeServer?.serverId == server.serverId;
+    _resetCatalog(keepCached: sameServer);
     _activeServer = server;
     _phase = AppPhase.connecting;
     _lastError = null;
     _globalFailures = 0;
     notifyListeners();
 
+    final candidates = server.tryOrder;
+    if (candidates.isEmpty) {
+      _phase = AppPhase.offline;
+      _lastError = '没有可用的桌面端地址';
+      notifyListeners();
+      return false;
+    }
+
+    final completer = Completer<_CandidateConnection>();
+    _pendingConnect = completer;
+    var failed = 0;
     Object? lastFailure;
-    for (final candidate in server.tryOrder) {
-      if (candidate.isRelay) {
-        final relayServerId = candidate.relayServerId;
-        final hostKey = candidate.hostEncPubKey;
-        if (relayServerId == null || hostKey == null) {
-          lastFailure = TransportException('中继配对信息不完整');
-          continue;
-        }
-        final transport = RelayTransport(
-          relayUrl: candidate.url.toString(),
-          serverId: relayServerId,
-          hostPublicKey: decodeBase64Url(hostKey),
-        );
-        DeniaApi? relayApi;
-        try {
-          await transport.connect();
-          relayApi = _apiFactory(transport.baseUrl, server.token);
-          final status = await relayApi.status();
-          final identity = status.serverId;
-          if (identity == null) {
-            lastFailure = TransportException('中继主机不是 Denia 桌面端');
-            relayApi.dispose();
-            transport.dispose();
-            continue;
-          }
-          if (identity != server.serverId) {
-            lastFailure = TransportException('中继主机的身份与已配对电脑不一致');
-            relayApi.dispose();
-            transport.dispose();
-            continue;
-          }
-          if (!status.authenticated) {
-            relayApi.dispose();
-            transport.dispose();
-            _markAuthLost('设备授权已失效，请重新扫码配对');
-            return false;
-          }
-          _relayTransport = transport;
-          _api = relayApi;
-          var updated = server.copyWith(
-            activeUrl: candidate.url.toString(),
-            label: status.serverLabel ?? server.label,
-          );
-          updated = _mergeStatusCandidates(updated, status);
-          _activeServer = updated;
-          _replaceServer(updated);
-          _sessions = const [];
-          _runningIds = <String>{};
-          _phase = AppPhase.online;
-          _lastError = null;
-          notifyListeners();
-          await _persist();
-          _startGlobalEvents();
-          await Future.wait([
-            refreshSessions(),
-            _loadProjects(),
-            _loadCatalog(),
-          ]);
-          return true;
-        } catch (error) {
-          relayApi?.dispose();
-          transport.dispose();
-          lastFailure = error;
-          if (error is ApiException && error.isAuthFailure) {
-            _markAuthLost(error.message);
-            return false;
-          }
-          continue;
-        }
+    for (var index = 0; index < candidates.length; index += 1) {
+      final candidate = candidates[index];
+      // Happy-eyeballs with a priority head start: the last working address
+      // starts immediately, the alternates 1 s apart. A dead primary used to
+      // consume its full timeout before the phone even tried the LAN path;
+      // now the first verified host wins and the rest are disposed. The head
+      // start still lets the encrypted relay win when it is healthy.
+      unawaited(
+        Future<void>.delayed(Duration(milliseconds: index * 1000))
+            .then((_) async {
+              if (_disposed ||
+                  generation != _connectGeneration ||
+                  completer.isCompleted) {
+                return;
+              }
+              try {
+                final result = await _attemptCandidate(server, candidate);
+                if (_disposed ||
+                    generation != _connectGeneration ||
+                    completer.isCompleted) {
+                  result.dispose();
+                  return;
+                }
+                completer.complete(result);
+              } catch (error) {
+                if (_disposed || generation != _connectGeneration) return;
+                failed += 1;
+                if (error is _AuthLostException ||
+                    (error is ApiException && error.isAuthFailure)) {
+                  if (!completer.isCompleted) {
+                    completer.completeError(
+                      error is _AuthLostException
+                          ? error
+                          : _AuthLostException((error as ApiException).message),
+                    );
+                  }
+                  return;
+                }
+                lastFailure = error;
+                if (failed == candidates.length && !completer.isCompleted) {
+                  completer.completeError(_NoCandidateException(lastFailure));
+                }
+              }
+            }),
+      );
+    }
+
+    _CandidateConnection winner;
+    try {
+      winner = await completer.future;
+    } on _ConnectCancelled {
+      return false;
+    } on _AuthLostException catch (error) {
+      if (_disposed || generation != _connectGeneration) return false;
+      _markAuthLost(error.message);
+      return false;
+    } on _NoCandidateException catch (error) {
+      if (_disposed || generation != _connectGeneration) return false;
+      _phase = AppPhase.offline;
+      _lastError = error.lastFailure == null
+          ? '没有可用的桌面端地址'
+          : describeFailure(error.lastFailure);
+      _api = null;
+      notifyListeners();
+      return false;
+    } finally {
+      if (identical(_pendingConnect, completer)) _pendingConnect = null;
+    }
+
+    if (_disposed || generation != _connectGeneration) {
+      winner.dispose();
+      return false;
+    }
+
+    _relayTransport = winner.transport;
+    _api = winner.api;
+    var updated = server.copyWith(
+      activeUrl: winner.candidate.url.toString(),
+      label: winner.status.serverLabel ?? server.label,
+    );
+    updated = _mergeStatusCandidates(updated, winner.status);
+    _activeServer = updated;
+    _replaceServer(updated);
+    _sessions = const [];
+    _runningIds = <String>{};
+    _phase = AppPhase.online;
+    _lastError = null;
+    notifyListeners();
+    await _persist();
+    if (_disposed || generation != _connectGeneration) return false;
+    _startGlobalEvents();
+    await Future.wait([refreshSessions(), _loadProjects(), _loadCatalog()]);
+    return true;
+  }
+
+  void _cancelPendingConnect() {
+    final pending = _pendingConnect;
+    _pendingConnect = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(_ConnectCancelled());
+    }
+  }
+
+  Future<_CandidateConnection> _attemptCandidate(
+    PairedServer server,
+    PairingCandidate candidate,
+  ) async {
+    if (candidate.isRelay) {
+      final relayServerId = candidate.relayServerId;
+      final hostKey = candidate.hostEncPubKey;
+      if (relayServerId == null || hostKey == null) {
+        throw TransportException('中继配对信息不完整');
       }
-      final api = _apiFactory(candidate.url.toString(), server.token);
+      final transport = RelayTransport(
+        relayUrl: candidate.url.toString(),
+        serverId: relayServerId,
+        hostPublicKey: decodeBase64Url(hostKey),
+      );
+      DeniaApi? api;
       try {
+        await transport.connect();
+        api = _apiFactory(transport.baseUrl, server.token);
         final status = await api.status();
         final identity = status.serverId;
         if (identity == null) {
-          lastFailure = TransportException(
-            '${candidate.url.host} 不是 Denia 桌面端',
-          );
-          api.dispose();
-          continue;
+          throw TransportException('中继主机不是 Denia 桌面端');
         }
         if (identity != server.serverId) {
-          lastFailure = TransportException(
-            '${candidate.url.host} 的身份与已配对电脑不一致',
-          );
-          api.dispose();
-          continue;
+          throw TransportException('中继主机的身份与已配对电脑不一致');
         }
         if (!status.authenticated) {
-          api.dispose();
-          _markAuthLost('设备授权已失效，请重新扫码配对');
-          return false;
+          throw _AuthLostException('设备授权已失效，请重新扫码配对');
         }
-        _relayTransport?.dispose();
-        _relayTransport = null;
-        _api = api;
-        var updated = server.copyWith(
-          activeUrl: candidate.url.toString(),
-          label: status.serverLabel ?? server.label,
+        return _CandidateConnection(
+          candidate: candidate,
+          api: api,
+          status: status,
+          transport: transport,
         );
-        updated = _mergeStatusCandidates(updated, status);
-        _activeServer = updated;
-        _replaceServer(updated);
-        _sessions = const [];
-        _runningIds = <String>{};
-        _phase = AppPhase.online;
-        _lastError = null;
-        notifyListeners();
-        await _persist();
-        _startGlobalEvents();
-        await Future.wait([refreshSessions(), _loadProjects(), _loadCatalog()]);
-        return true;
-      } catch (error) {
-        api.dispose();
-        lastFailure = error;
-        if (error is ApiException && error.isAuthFailure) {
-          _markAuthLost(error.message);
-          return false;
-        }
+      } catch (_) {
+        api?.dispose();
+        transport.dispose();
+        rethrow;
       }
     }
 
-    _phase = AppPhase.offline;
-    _lastError = lastFailure == null
-        ? '没有可用的桌面端地址'
-        : describeFailure(lastFailure);
-    _api = null;
-    notifyListeners();
-    return false;
+    final api = _apiFactory(candidate.url.toString(), server.token);
+    try {
+      final status = await api.status();
+      final identity = status.serverId;
+      if (identity == null) {
+        throw TransportException('${candidate.url.host} 不是 Denia 桌面端');
+      }
+      if (identity != server.serverId) {
+        throw TransportException('${candidate.url.host} 的身份与已配对电脑不一致');
+      }
+      if (!status.authenticated) {
+        throw _AuthLostException('设备授权已失效，请重新扫码配对');
+      }
+      return _CandidateConnection(
+        candidate: candidate,
+        api: api,
+        status: status,
+      );
+    } catch (_) {
+      api.dispose();
+      rethrow;
+    }
   }
 
   PairedServer _mergeStatusCandidates(
@@ -560,19 +655,88 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _loadCatalog() async {
+  /// Loads the model catalog once, sharing one in-flight request between the
+  /// initial connect and a picker that opens while the desktop is still slow.
+  ///
+  /// A single failed request used to leave the picker empty for the rest of
+  /// the connection; retry transient transport/5xx failures here and let the
+  /// caller force a refresh when it has a reason to (reconnect, user retry).
+  Future<ModelCatalog?> ensureCatalog({bool force = false}) {
+    final cached = _catalog;
+    if (!force && cached != null) return Future.value(cached);
+    final pending = _catalogFuture;
+    if (pending != null) return pending;
     final api = _api;
-    if (api == null) return;
-    try {
-      final catalog = await api.modelCatalog();
-      if (_disposed) return;
-      _catalog = catalog;
-      notifyListeners();
-    } on ApiException catch (error) {
-      if (error.isAuthFailure) _markAuthLost();
-    } catch (_) {
-      // Model selection is optional; prompts can fall back to the host default.
+    if (api == null || _phase != AppPhase.online) {
+      if (cached == null) {
+        _catalogError = '尚未连接到桌面端，请检查网络后重试';
+      }
+      return Future.value(cached);
     }
+    final generation = _catalogGeneration;
+    late final Future<ModelCatalog?> tracked;
+    tracked = _fetchCatalog(api, generation).whenComplete(() {
+      if (identical(_catalogFuture, tracked)) _catalogFuture = null;
+    });
+    _catalogFuture = tracked;
+    return tracked;
+  }
+
+  Future<ModelCatalog?> _fetchCatalog(DeniaApi api, int generation) async {
+    _catalogError = null;
+    Object? lastError;
+    const attempts = 3;
+    try {
+      for (var attempt = 0; attempt < attempts; attempt += 1) {
+        if (_disposed || generation != _catalogGeneration) return _catalog;
+        try {
+          final catalog = await api.modelCatalog();
+          if (_disposed || generation != _catalogGeneration) return _catalog;
+          _catalog = catalog;
+          _catalogError = null;
+          return catalog;
+        } on ApiException catch (error) {
+          if (_disposed || generation != _catalogGeneration) return _catalog;
+          if (error.isAuthFailure) {
+            _markAuthLost(error.message);
+            return _catalog;
+          }
+          lastError = error;
+          final transient = error.status >= 500 || error.status == 429;
+          if (!transient || attempt == attempts - 1) break;
+        } catch (error) {
+          if (_disposed || generation != _catalogGeneration) return _catalog;
+          lastError = error;
+          if (attempt == attempts - 1) break;
+        }
+        // The first attempt usually loses to a cold relay handshake; give the
+        // tunnel two short windows to settle instead of waiting for a re-pair.
+        await Future<void>.delayed(
+          Duration(milliseconds: attempt == 0 ? 350 : 900),
+        );
+      }
+      if (!_disposed && generation == _catalogGeneration) {
+        _catalogError = lastError == null
+            ? '模型目录加载失败'
+            : describeFailure(lastError);
+      }
+      return _catalog;
+    } finally {
+      if (!_disposed && generation == _catalogGeneration) {
+        notifyListeners();
+      }
+    }
+  }
+
+  void _resetCatalog({bool keepCached = false}) {
+    _catalogGeneration += 1;
+    _catalogFuture = null;
+    _catalogError = null;
+    if (!keepCached) _catalog = null;
+  }
+
+  Future<void> _loadCatalog() async {
+    await ensureCatalog(force: true);
   }
 
   Future<void> _persist() async {
@@ -593,6 +757,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _markAuthLost([String? message]) {
+    _connectGeneration += 1;
+    _cancelPendingConnect();
     _stopGlobalEvents();
     _api?.dispose();
     _api = null;
@@ -713,6 +879,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         generation == _globalPollGeneration) {
       final api = _api;
       if (api == null) return;
+      final started = DateTime.now();
       try {
         final result = await api.pollGlobalEvents(after: _globalSeq);
         if (generation != _globalPollGeneration) return;
@@ -723,7 +890,14 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           _handleGlobalEvent(event);
         }
         notifyListeners();
-        await Future<void>.delayed(const Duration(seconds: 3));
+        // The server holds the request until an event or 25 s, so the next
+        // poll starts immediately. The small guard only covers a server that
+        // ignores `wait` and returns instantly without news.
+        final elapsed = DateTime.now().difference(started);
+        if (result.events.isEmpty &&
+            elapsed < const Duration(milliseconds: 200)) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
       } on ApiException catch (error) {
         if (error.isAuthFailure) {
           _markAuthLost(error.message);
@@ -734,14 +908,14 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           await _failoverConnection();
           return;
         }
-        await Future<void>.delayed(const Duration(seconds: 5));
+        await Future<void>.delayed(Duration(seconds: min(5, 1 + failures)));
       } catch (_) {
         failures += 1;
         if (failures >= 3) {
           await _failoverConnection();
           return;
         }
-        await Future<void>.delayed(const Duration(seconds: 5));
+        await Future<void>.delayed(Duration(seconds: min(5, 1 + failures)));
       }
     }
   }
@@ -867,7 +1041,19 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     if (_phase == AppPhase.online) {
+      // Background execution may leave a half-open WebSocket and SSE stream.
+      // Reconnect the tunnel immediately instead of waiting for the backoff
+      // timer, then rebuild the event stream from the last cursor.
+      final relay = _relayTransport;
+      if (relay != null) unawaited(relay.wake());
+      _startGlobalEvents();
       unawaited(refreshCandidates());
+      final catalog = _catalog;
+      if (catalog == null || catalog.isEmpty) {
+        // The first connect may have raced the radio waking up; pick the
+        // catalog back up as soon as the app is foregrounded again.
+        unawaited(ensureCatalog(force: true));
+      }
     } else if (_phase == AppPhase.offline) {
       unawaited(retryConnection());
     }
@@ -876,6 +1062,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    _connectGeneration += 1;
+    _cancelPendingConnect();
     if (_observingLifecycle) {
       WidgetsBinding.instance.removeObserver(this);
       _observingLifecycle = false;

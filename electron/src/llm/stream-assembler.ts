@@ -1,9 +1,9 @@
 // Shared block assembler: every adapter feeds deltas here, so the UI sees one
 // stable chunk vocabulary regardless of the provider protocol.
 //
-// Block indexes are allocated on first appearance (text/reasoning at most one
-// each, tool calls keyed by the protocol's own item index). Block-end chunks
-// are emitted once, at finish, in index order.
+// Block indexes are allocated on first appearance. Plain Completions thinking
+// shares one block; native reasoning and tool calls keep their item identity.
+// Block-end chunks are emitted once, at finish, in index order.
 
 import type { ContentBlock, StreamChunk } from '../core/wire.ts'
 
@@ -27,7 +27,7 @@ export interface ToolDelta {
 export class StreamAssembler {
   private readonly states: BlockState[] = []
   private textBlock: BlockState | null = null
-  private reasoningBlock: BlockState | null = null
+  private readonly reasoningBlocks = new Map<string | undefined, BlockState>()
   private readonly toolBlocks = new Map<string, BlockState>()
 
   private open(kind: BlockState['kind'], id?: string, name?: string): [BlockState, StreamChunk] {
@@ -50,10 +50,10 @@ export class StreamAssembler {
     return [start]
   }
 
-  openReasoning(): StreamChunk[] {
-    if (this.reasoningBlock) return []
+  openReasoning(key?: string): StreamChunk[] {
+    if (this.reasoningBlocks.has(key)) return []
     const [state, start] = this.open('reasoning')
-    this.reasoningBlock = state
+    this.reasoningBlocks.set(key, state)
     return [start]
   }
 
@@ -66,18 +66,21 @@ export class StreamAssembler {
     return out
   }
 
-  reasoningDelta(delta: string): StreamChunk[] {
-    const out = this.openReasoning()
-    this.reasoningBlock!.text += delta
+  reasoningDelta(delta: string, key?: string): StreamChunk[] {
+    const out = this.openReasoning(key)
+    const state = this.reasoningBlocks.get(key)!
+    state.text += delta
     if (delta.length > 0) {
-      out.push({ type: 'reasoning-delta', index: this.reasoningBlock!.index, text: delta })
+      out.push({ type: 'reasoning-delta', index: state.index, text: delta })
     }
     return out
   }
 
-  /** Attach the provider-native block (signature / encrypted content) to the open reasoning block. */
-  setReasoningReplay(protocol: string, payload: unknown): void {
-    if (this.reasoningBlock) this.reasoningBlock.replay = { protocol, payload }
+  /** A finalized native item can be the first (and only) event for this block. */
+  setReasoningReplay(key: string, protocol: string, payload: unknown): StreamChunk[] {
+    const out = this.openReasoning(key)
+    this.reasoningBlocks.get(key)!.replay = { protocol, payload }
+    return out
   }
 
   toolCallDelta(key: string, delta: ToolDelta): StreamChunk[] {
@@ -146,10 +149,6 @@ export class StreamAssembler {
   }
 
   finishChunks(): StreamChunk[] {
-    return this.states.map((state, index) => ({
-      type: 'block-end',
-      index,
-      block: this.blocks()[index]!,
-    }))
+    return this.blocks().map((block, index) => ({ type: 'block-end', index, block }))
   }
 }

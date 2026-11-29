@@ -50,6 +50,28 @@ import {
 } from '../context/project-instructions.ts'
 import type { ProjectRecord, ProjectStore } from '../project/store.ts'
 
+/**
+ * File rewind is project state, not child state: a subagent's writes must be
+ * pinned to the root conversation's checkpoints, otherwise the child writes
+ * backups no user message can ever reference and the parent rewind misses
+ * them. Walk `parent_session` to the root; a malformed cycle stops at the last
+ * distinct id instead of looping.
+ */
+export function rootSessionIdOf(
+  headerOf: (sessionId: string) => SessionHeader | null,
+  sessionId: string,
+): string {
+  let current = sessionId
+  const seen = new Set<string>()
+  while (!seen.has(current)) {
+    seen.add(current)
+    const parent = headerOf(current)?.parent_session
+    if (!parent) return current
+    current = parent
+  }
+  return current
+}
+
 export interface HostServicesOptions {
   mcp: McpManager
   subagents: SubagentRuntime
@@ -224,11 +246,15 @@ export class HostServices implements SessionServices {
   }
 
   fileSnapshot(sessionId: string, scope: string | readonly string[], messageSeq: number): void {
-    this.fileHistoryStore.snapshot(sessionId, scope, messageSeq)
+    const owner = rootSessionIdOf((probe) => this.store.header(probe), sessionId)
+    const header = this.store.header(owner)
+    this.fileHistoryStore.snapshot(owner, header ? this.rootsOf(header) : scope, messageSeq)
   }
 
   fileHistory(sessionId: string, scope: string | readonly string[]): FileHistoryBackend {
-    return this.fileHistoryStore.backend(sessionId, scope)
+    const owner = rootSessionIdOf((probe) => this.store.header(probe), sessionId)
+    const header = this.store.header(owner)
+    return this.fileHistoryStore.backend(owner, header ? this.rootsOf(header) : scope)
   }
 
   onTurnStart(sessionId: string): void {
