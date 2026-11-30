@@ -6,7 +6,7 @@ import type { TranscriptNode } from '../fold'
 import { t } from '../i18n'
 import { attach, type SessionPageMeta } from '../sessionStreams'
 import { emptyTotals } from '../stats'
-import type { AskAnswer, SessionEnvelope, TodoItem, UserMessageImage } from '../types'
+import type { SessionEnvelope, TodoItem, UserMessageImage } from '../types'
 import type { TrajectoryQuote } from '../trajectory'
 import { Transcript } from './transcript'
 import {
@@ -85,8 +85,6 @@ export function SessionView({
   onFork,
   onQuote,
   onLoopContinue,
-  onAskAnswer,
-  onAskCancel,
   onGoalTouch,
 }: {
   id: string
@@ -116,10 +114,6 @@ export function SessionView({
   onQuote?: (quote: TrajectoryQuote) => void
   /** 死循环提示行点「继续」:自动发送继续消息。 */
   onLoopContinue?: () => void
-  /** 回答一组模型提问(`ask` 工具)。 */
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  /** 取消一组模型提问。 */
-  onAskCancel?: (requestId: string) => void
   /** 目标状态可能变化(goal 事件 / 轮次闭合 / 快照重建):父级刷新 GoalBar。 */
   onGoalTouch?: () => void
   /**
@@ -514,8 +508,6 @@ export function SessionView({
         onRewind={onRewind}
         onFork={onFork}
         onLoopContinue={onLoopContinue}
-        onAskAnswer={onAskAnswer}
-        onAskCancel={onAskCancel}
       />
     </div>
   )

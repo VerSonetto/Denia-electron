@@ -7,13 +7,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme.dart';
 
-/// Lightweight Markdown renderer: block structure as widgets, inline runs as
-/// spans. No HTML, no remote images, no link launching — a remote chat should
-/// never turn untrusted model output into an implicit network request.
-///
-/// Parsing is throttled while [streaming]: the transcript rebuilds for every
-/// token, but the Markdown AST refreshes on a size-aware cadence. A completed
-/// message is parsed once more and kept in the LRU cache.
+/// Monochrome reading-first Markdown renderer evolved from Denia Desktop
+/// (`web/src/styles/conversation.css`), with theme-adaptive `--code-block`
+/// surfaces (`#0D0D0D` dark / `#FAF9F6` light).
 class MarkdownView extends StatefulWidget {
   const MarkdownView(
     this.text, {
@@ -40,8 +36,6 @@ class _MarkdownViewState extends State<MarkdownView> {
   String _parsedText = '';
   DateTime _lastParse = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _pendingParse;
-  /// First block index that has not animated yet: everything below it was
-  /// already on screen when the previous parse ran.
   int _animatedFrom = 0;
 
   static List<md.Node> _parse(String text, {required bool cache}) {
@@ -79,7 +73,6 @@ class _MarkdownViewState extends State<MarkdownView> {
     _nodes = _parse(widget.text, cache: !widget.streaming);
     _parsedText = widget.text;
     _lastParse = DateTime.now();
-    // A settled message that appears in one piece has no history to animate.
     _animatedFrom = widget.streaming ? 0 : _nodes.length;
   }
 
@@ -114,11 +107,6 @@ class _MarkdownViewState extends State<MarkdownView> {
     return 55;
   }
 
-  /// Parse now, and remember where the new blocks start.
-  ///
-  /// The count before the parse is the animation boundary: those blocks are
-  /// already painted, so an entry animation on them would read as a flicker
-  /// rather than as arrival.
   void _parseStreaming() {
     final before = _nodes.length;
     _nodes = _parse(widget.text, cache: false);
@@ -153,7 +141,8 @@ class _MarkdownViewState extends State<MarkdownView> {
   Widget build(BuildContext context) {
     final bodyStyle = TextStyle(
       fontSize: widget.compact ? 13.5 : 15,
-      height: widget.compact ? 1.55 : 1.68,
+      height: widget.compact ? 1.56 : 1.72,
+      letterSpacing: -0.05,
       color: context.deniaText,
     );
     final blocks = <Widget>[];
@@ -164,9 +153,6 @@ class _MarkdownViewState extends State<MarkdownView> {
         bodyStyle,
         first: index == 0,
       );
-      // Only the appended tail fades up. Re-animating every block on each
-      // reveal step would make settled paragraphs flicker, which is the
-      // opposite of what the reveal is for.
       blocks.add(
         _BlockReveal(
           key: ValueKey<int>(index),
@@ -179,8 +165,6 @@ class _MarkdownViewState extends State<MarkdownView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: blocks,
     );
-    // Selection is only useful once a message has settled. Skipping the
-    // SelectionArea during streaming keeps token updates lighter.
     return widget.streaming ? content : SelectionArea(child: content);
   }
 
@@ -200,7 +184,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     switch (node.tag) {
       case 'p':
         return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.only(bottom: 11),
           child: _rich(context, node.children ?? const [], bodyStyle),
         );
       case 'h1':
@@ -210,24 +194,24 @@ class _MarkdownViewState extends State<MarkdownView> {
       case 'h5':
       case 'h6':
         final size = switch (node.tag) {
-          'h1' => 24.0,
-          'h2' => 20.5,
-          'h3' => 17.5,
-          'h4' => 16.0,
+          'h1' => 22.0,
+          'h2' => 18.5,
+          'h3' => 16.5,
+          'h4' => 15.5,
           'h5' => 15.0,
           _ => 14.5,
         };
         final top = first
             ? 0.0
             : switch (node.tag) {
-                'h1' => 18.0,
-                'h2' => 14.0,
-                'h3' => 11.0,
-                'h4' => 8.0,
-                _ => 6.0,
+                'h1' => 20.0,
+                'h2' => 16.0,
+                'h3' => 12.0,
+                'h4' => 9.0,
+                _ => 7.0,
               };
         return Padding(
-          padding: EdgeInsets.only(top: top, bottom: 7),
+          padding: EdgeInsets.only(top: top, bottom: 8),
           child: _rich(
             context,
             node.children ?? const [],
@@ -235,13 +219,13 @@ class _MarkdownViewState extends State<MarkdownView> {
               fontSize: size,
               fontWeight: FontWeight.w600,
               height: 1.3,
-              letterSpacing: -0.2,
+              letterSpacing: -0.35,
             ),
           ),
         );
       case 'pre':
         return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: 13),
           child: _CodeBlock(element: node),
         );
       case 'blockquote':
@@ -259,7 +243,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       case 'hr':
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 18),
-          child: Divider(height: 1, color: context.deniaBorder),
+          child: Divider(height: 1, color: context.deniaBorderSubtle),
         );
       case 'table':
         return _table(context, node, bodyStyle);
@@ -284,40 +268,17 @@ class _MarkdownViewState extends State<MarkdownView> {
     final quoteStyle = bodyStyle.copyWith(color: context.deniaMuted);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(14, 2, 4, 0),
       decoration: BoxDecoration(
-        color: context.deniaRaised.withValues(
-          alpha: context.isDark ? 0.42 : 0.62,
-        ),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: context.deniaBorder.withValues(alpha: 0.65),
-          width: 0.5,
+        border: Border(
+          left: BorderSide(color: context.deniaBorderStrong, width: 2),
         ),
       ),
-      child: Stack(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Positioned(
-            left: 0,
-            top: 9,
-            bottom: 9,
-            child: Container(
-              width: 2,
-              decoration: BoxDecoration(
-                color: context.deniaMuted.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 12, 2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final child in element.children ?? const <md.Node>[])
-                  _block(context, child, quoteStyle),
-              ],
-            ),
-          ),
+          for (final child in element.children ?? const <md.Node>[])
+            _block(context, child, quoteStyle),
         ],
       ),
     );
@@ -338,29 +299,34 @@ class _MarkdownViewState extends State<MarkdownView> {
       children: [
         for (final item in children)
           Padding(
-            padding: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.only(bottom: 4.5),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SizedBox(
-                  width: 22,
+                  width: 24,
                   child: ordered
                       ? Text(
                           '${number++}.',
-                          style: bodyStyle.copyWith(color: context.deniaMuted),
+                          style: monoStyle(
+                            context,
+                            size: (bodyStyle.fontSize ?? 15) * 0.86,
+                            weight: FontWeight.w500,
+                            color: context.deniaTertiary,
+                          ).copyWith(height: bodyStyle.height),
                         )
                       : Padding(
                           padding: EdgeInsets.only(
-                            top: (bodyStyle.fontSize ?? 15) * 0.58,
-                            left: 2,
+                            top: (bodyStyle.fontSize ?? 15) * 0.62,
+                            left: 4,
                           ),
                           child: Align(
                             alignment: Alignment.topLeft,
                             child: Container(
-                              width: 4,
-                              height: 4,
+                              width: 4.5,
+                              height: 4.5,
                               decoration: BoxDecoration(
-                                color: context.deniaMuted,
+                                color: context.deniaTertiary,
                                 shape: BoxShape.circle,
                               ),
                             ),
@@ -465,10 +431,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     final columns = rows.map((row) => row.length).fold<int>(0, max);
     if (rows.isEmpty || columns == 0) return const SizedBox.shrink();
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 13),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: context.deniaBorder, width: 0.5),
+        color: context.deniaSurface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.deniaBorderSubtle, width: 0.8),
       ),
       clipBehavior: Clip.antiAlias,
       child: SingleChildScrollView(
@@ -478,26 +445,26 @@ class _MarkdownViewState extends State<MarkdownView> {
           defaultVerticalAlignment: TableCellVerticalAlignment.middle,
           border: TableBorder(
             horizontalInside: BorderSide(
-              color: context.deniaBorder.withValues(alpha: 0.75),
-              width: 0.5,
+              color: context.deniaBorderSubtle,
+              width: 0.8,
+            ),
+            verticalInside: BorderSide(
+              color: context.deniaBorderSubtle,
+              width: 0.6,
             ),
           ),
           children: [
             for (final row in rows)
               TableRow(
                 decoration: row.any((cell) => cell.tag == 'th')
-                    ? BoxDecoration(
-                        color: context.deniaRaised.withValues(
-                          alpha: context.isDark ? 0.6 : 0.7,
-                        ),
-                      )
+                    ? BoxDecoration(color: context.deniaRaised)
                     : null,
                 children: [
                   for (var index = 0; index < columns; index += 1)
                     Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
+                        horizontal: 12,
+                        vertical: 8.5,
                       ),
                       child: index < row.length
                           ? _rich(
@@ -559,15 +526,19 @@ class _MarkdownViewState extends State<MarkdownView> {
         );
       case 'code':
         return TextSpan(
-          text: node.textContent,
+          text: ' ${node.textContent} ',
           style: style.copyWith(
             fontFamily: 'monospace',
-            fontFamilyFallback: const ['Menlo', 'Consolas', 'Roboto Mono'],
-            fontSize: (style.fontSize ?? 15) * 0.88,
+            fontFamilyFallback: const [
+              'SF Mono',
+              'JetBrains Mono',
+              'Cascadia Mono',
+              'Consolas',
+              'Roboto Mono',
+            ],
+            fontSize: (style.fontSize ?? 15) * 0.86,
             fontWeight: FontWeight.w500,
-            backgroundColor: context.isDark
-                ? const Color(0xFF29292D)
-                : const Color(0xFFECECEF),
+            backgroundColor: context.deniaRaised,
             color: context.deniaText,
           ),
         );
@@ -575,8 +546,9 @@ class _MarkdownViewState extends State<MarkdownView> {
         return TextSpan(
           style: style.copyWith(
             decoration: TextDecoration.underline,
-            decorationColor: context.deniaMuted,
+            decorationColor: context.deniaTertiary,
             color: context.deniaText,
+            fontWeight: FontWeight.w500,
           ),
           children: _children(context, node, style),
         );
@@ -620,12 +592,6 @@ class _MarkdownViewState extends State<MarkdownView> {
   }
 }
 
-/// Fades a newly revealed block up from a 3px offset.
-///
-/// This is the desktop console's "streaming paragraph in" gesture. It runs once
-/// per block, on the frame the block first exists: the reveal pump is what
-/// decides *when* a paragraph appears, and this is what makes its arrival read
-/// as deliberate instead of as a repaint.
 class _BlockReveal extends StatefulWidget {
   const _BlockReveal({
     super.key,
@@ -633,9 +599,7 @@ class _BlockReveal extends StatefulWidget {
     required this.child,
   });
 
-  /// Run the entry animation (true for blocks appended by this parse).
   final bool animate;
-
   final Widget child;
 
   @override
@@ -646,9 +610,7 @@ class _BlockRevealState extends State<_BlockReveal>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    // 340ms ease-out over 3px: long enough to read as a settle, short enough
-    // that consecutive paragraphs do not queue up behind each other.
-    duration: const Duration(milliseconds: 340),
+    duration: const Duration(milliseconds: 320),
     value: widget.animate ? 0 : 1,
   );
   late final Animation<double> _eased = CurvedAnimation(
@@ -665,8 +627,6 @@ class _BlockRevealState extends State<_BlockReveal>
   @override
   void didUpdateWidget(_BlockReveal oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // A block that was already painted must not restart its animation when a
-    // sibling appears above it.
     if (!oldWidget.animate && widget.animate && !_motionDisabled(context)) {
       _controller.forward(from: 0);
     }
@@ -714,12 +674,6 @@ class _CodeBlock extends StatefulWidget {
 }
 
 class _CodeBlockState extends State<_CodeBlock> {
-  static const _background = Color(0xFF141417);
-  static const _banner = Color(0xFF1C1C20);
-  static const _border = Color(0xFF2B2B31);
-  static const _text = Color(0xFFE9E9ED);
-  static const _muted = Color(0xFF9C9CA5);
-
   Timer? _copiedTimer;
   bool _copied = false;
 
@@ -764,12 +718,13 @@ class _CodeBlockState extends State<_CodeBlock> {
     final language = _languageOf(code);
     final source = code?.textContent ?? widget.element.textContent;
     final trimmed = source.replaceFirst(RegExp(r'\n$'), '');
+
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: _background,
+        color: context.deniaCodeBg,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _border, width: 0.5),
+        border: Border.all(color: context.deniaBorderSubtle, width: 0.8),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -777,39 +732,42 @@ class _CodeBlockState extends State<_CodeBlock> {
         children: [
           Container(
             height: 34,
-            padding: const EdgeInsets.fromLTRB(13, 0, 5, 0),
-            decoration: const BoxDecoration(
-              color: _banner,
-              border: Border(bottom: BorderSide(color: _border, width: 0.5)),
+            padding: const EdgeInsets.fromLTRB(13, 0, 6, 0),
+            decoration: BoxDecoration(
+              color: context.deniaHoverFill,
+              border: Border(
+                bottom: BorderSide(
+                  color: context.deniaBorderSubtle,
+                  width: 0.8,
+                ),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.terminal_rounded, size: 13, color: _muted),
-                const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    (language ?? 'code').toUpperCase(),
+                    language ?? 'code',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10.5,
-                      height: 1.2,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.7,
-                      color: _muted,
-                    ),
+                    style: monoStyle(
+                      context,
+                      size: 11,
+                      weight: FontWeight.w500,
+                      color: context.deniaTertiary,
+                    ).copyWith(height: 1.2),
                   ),
                 ),
                 Material(
                   color: Colors.transparent,
-                  borderRadius: BorderRadius.circular(8),
+                  shape: const StadiumBorder(),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap: () => _copy(trimmed),
+                    customBorder: const StadiumBorder(),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 6,
+                        horizontal: 8,
+                        vertical: 4,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -822,16 +780,21 @@ class _CodeBlockState extends State<_CodeBlock> {
                                   : Icons.copy_rounded,
                               key: ValueKey(_copied),
                               size: 13,
-                              color: _muted,
+                              color: _copied
+                                  ? context.deniaSuccess
+                                  : context.deniaTertiary,
                             ),
                           ),
                           const SizedBox(width: 4),
                           Text(
                             _copied ? '已复制' : '复制',
-                            style: const TextStyle(
-                              fontSize: 10.5,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
                               height: 1.2,
-                              color: _muted,
+                              color: _copied
+                                  ? context.deniaSuccess
+                                  : context.deniaTertiary,
                             ),
                           ),
                         ],
@@ -844,14 +807,14 @@ class _CodeBlockState extends State<_CodeBlock> {
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 13),
             child: Text(
               trimmed,
               style: monoStyle(
                 context,
                 size: 12.5,
-                color: _text,
-              ).copyWith(height: 1.6, letterSpacing: 0.05),
+                color: context.deniaText.withValues(alpha: 0.9),
+              ).copyWith(height: 1.62),
             ),
           ),
         ],

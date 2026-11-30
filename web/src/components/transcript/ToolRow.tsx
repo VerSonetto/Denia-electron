@@ -23,13 +23,11 @@ import { toolMeta } from './toolMeta'
 import { MarkdownText } from '../../markdown/MarkdownText'
 import type { MarkdownLabels } from '../../markdown/MarkdownText'
 import type { TranscriptNode } from '../../fold'
-import type { AskAnswer } from '../../types'
 import { useFileOpen } from '../../fileOpen'
 import { DiffCard, DiffStat } from '../DiffCard'
 import { TodoCard } from '../TodoCard'
 import { BashCard } from '../BashCard'
-import { AskCard } from '../AskCard'
-import { IconToolAsk } from '../icons'
+import { AskTranscriptRow } from './AskTranscriptRow'
 
 /**
  * bash 的执行徽标:**只在需要说话时才出现**。
@@ -63,15 +61,7 @@ function ExitBadge({ code, reason }: BashExecution) {
   )
 }
 
-export function ToolRow({
-  node,
-  onAskAnswer,
-  onAskCancel,
-}: {
-  node: Extract<TranscriptNode, { kind: 'tool' }>
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  onAskCancel?: (requestId: string) => void
-}) {
+export function ToolRow({ node }: { node: Extract<TranscriptNode, { kind: 'tool' }> }) {
   const [open, setOpen] = useState(false)
   const running = !node.result
   const meta = toolMeta(node.name)
@@ -152,27 +142,7 @@ export function ToolRow({
     () => (node.result ? skillLoadBody(node.name, node.result.content, node.result.isError) : null),
     [node.name, node.result],
   )
-  // ask 工具:问答卡片直接展示(不折叠),用户作答后转只读对照。
-  // 等待期卡片必须常驻可见——折叠行会让用户错过提问。
-  if (node.ask) {
-    return (
-      <div className="ask-row">
-        <div className="ask-row-head">
-          <span className="glyph"><IconToolAsk size={14} /></span>
-          <span className="title">{t('askTitle')}</span>
-        </div>
-        <AskCard
-          requestId={node.ask.requestId}
-          questions={node.ask.questions}
-          timeoutMs={node.ask.timeoutMs}
-          startedAt={node.ask.startedAt}
-          resolution={node.ask.resolution}
-          onSubmit={(answers) => onAskAnswer?.(node.ask!.requestId, answers)}
-          onCancel={() => onAskCancel?.(node.ask!.requestId)}
-        />
-      </div>
-    )
-  }
+  if (node.ask) return <AskTranscriptRow ask={node.ask} running={running} />
   return (
     <div
       className={`disc-row tool-row${open ? ' open' : ''}${running ? ' running' : ''}`}

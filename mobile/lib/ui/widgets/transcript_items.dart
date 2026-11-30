@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/session.dart';
 import '../../models/transcript.dart';
 import '../../theme.dart';
+import 'denia_logo.dart';
 import 'stream_blocks.dart';
 
 class UserMessageView extends StatelessWidget {
@@ -24,9 +25,9 @@ class UserMessageView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maxWidth = MediaQuery.sizeOf(context).width * 0.82;
+    final maxWidth = MediaQuery.sizeOf(context).width * 0.84;
     return Padding(
-      padding: EdgeInsets.only(bottom: showRewind ? 8 : 18),
+      padding: EdgeInsets.only(bottom: showRewind ? 8 : 20, top: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
@@ -38,14 +39,16 @@ class UserMessageView extends StatelessWidget {
                 child: ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: maxWidth),
                   child: Container(
-                    padding: const EdgeInsets.fromLTRB(15, 10, 15, 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 15,
+                      vertical: 10.5,
+                    ),
                     decoration: BoxDecoration(
-                      color: context.deniaRaised,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(20),
-                        topRight: Radius.circular(20),
-                        bottomLeft: Radius.circular(20),
-                        bottomRight: Radius.circular(6),
+                      color: context.deniaBubble,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: context.deniaBorderSubtle,
+                        width: 0.8,
                       ),
                     ),
                     child: Column(
@@ -57,7 +60,8 @@ class UserMessageView extends StatelessWidget {
                               item.text,
                               style: const TextStyle(
                                 fontSize: 15,
-                                height: 1.55,
+                                height: 1.54,
+                                letterSpacing: -0.05,
                               ),
                             ),
                           ),
@@ -86,34 +90,44 @@ class UserMessageView extends StatelessWidget {
             alignment: Alignment.topRight,
             child: showRewind && onRewind != null
                 ? Padding(
-                    padding: const EdgeInsets.only(top: 1, right: 2),
+                    padding: const EdgeInsets.only(top: 6, right: 2),
                     child: Tooltip(
                       message: '回退到此消息',
                       child: Material(
-                        color: Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
+                        color: context.deniaLayer2,
+                        shape: const StadiumBorder(),
+                        clipBehavior: Clip.antiAlias,
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
                           onTap: onRewind,
-                          child: Padding(
+                          customBorder: const StadiumBorder(),
+                          child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 4,
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: ShapeDecoration(
+                              shape: StadiumBorder(
+                                side: BorderSide(
+                                  color: context.deniaBorder,
+                                  width: 0.8,
+                                ),
+                              ),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
                                   Icons.undo_rounded,
-                                  size: 12,
-                                  color: context.deniaFaint,
+                                  size: 13,
+                                  color: context.deniaMuted,
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  '回退',
+                                  '回退到此消息',
                                   style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: context.deniaFaint,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: context.deniaText,
                                   ),
                                 ),
                               ],
@@ -131,10 +145,6 @@ class UserMessageView extends StatelessWidget {
   }
 }
 
-/// Raw-pointer tap detection: a SelectionArea inside the bubble wins the
-/// gesture arena for taps, so a normal GestureDetector never sees them. This
-/// listener still gets the pointer stream and only fires for a short, still tap;
-/// long-press and drag selection stay untouched.
 class _MessageTap extends StatefulWidget {
   const _MessageTap({required this.child, this.onTap});
 
@@ -168,7 +178,7 @@ class _MessageTapState extends State<_MessageTap> {
     final isTap =
         !_moved &&
         downAt != null &&
-        DateTime.now().difference(downAt) < Duration(milliseconds: 420);
+        DateTime.now().difference(downAt) < const Duration(milliseconds: 420);
     _origin = null;
     _downAt = null;
     _moved = false;
@@ -211,13 +221,21 @@ class _UserImage extends StatelessWidget {
       return Container(
         width: 120,
         height: 90,
-        color: context.deniaSurface,
+        decoration: BoxDecoration(
+          color: context.deniaRaised,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: context.deniaBorderSubtle, width: 0.8),
+        ),
         alignment: Alignment.center,
         child: Icon(Icons.broken_image_outlined, color: context.deniaMuted),
       );
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.deniaBorderSubtle, width: 0.8),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Image.memory(
         bytes,
         width: 160,
@@ -226,7 +244,7 @@ class _UserImage extends StatelessWidget {
         errorBuilder: (context, error, stack) => Container(
           width: 160,
           height: 120,
-          color: context.deniaSurface,
+          color: context.deniaRaised,
           alignment: Alignment.center,
           child: Icon(Icons.broken_image_outlined, color: context.deniaMuted),
         ),
@@ -235,10 +253,9 @@ class _UserImage extends StatelessWidget {
   }
 }
 
-/// The assistant answer is deliberately frameless: the page is the canvas, and
-/// the only chrome is the thinking pill and a quiet action row at the end.
-/// This follows the reference chat UI's "reading first" hierarchy while keeping
-/// Denia's monochrome palette.
+/// Reading-first assistant response evolved from Denia Desktop (`conversation.css`):
+/// quiet reasoning trace, crisp Markdown prose, animated Denia ink indicator
+/// while awaiting tokens, and a subtle copy/token footer on completion.
 class AssistantMessageView extends StatelessWidget {
   const AssistantMessageView({
     super.key,
@@ -247,12 +264,6 @@ class AssistantMessageView extends StatelessWidget {
   });
 
   final AssistantItem item;
-
-  /// Whether this message closes a finished turn.
-  ///
-  /// The copy row belongs to the answer, not to every message the model emits:
-  /// an intermediate step inside a long turn, or an answer that is still
-  /// streaming, has nothing final to copy yet.
   final bool showActions;
 
   @override
@@ -271,6 +282,7 @@ class AssistantMessageView extends StatelessWidget {
         .firstWhere((value) => value != null, orElse: () => null);
     final bodyText = texts.map((block) => block.text).join('\n\n').trim();
     final hasBody = reasoning.isNotEmpty || texts.isNotEmpty;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 22),
       child: Column(
@@ -288,10 +300,7 @@ class AssistantMessageView extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 2),
                 child: StreamingMarkdown(
                   text: block.text,
-                  // Only the last text block can still be growing; earlier ones
-                  // are settled and must not run a pump.
-                  streaming:
-                      item.streaming && identical(block, texts.last),
+                  streaming: item.streaming && identical(block, texts.last),
                 ),
               ),
           if (!hasBody && item.streaming)
@@ -302,26 +311,44 @@ class AssistantMessageView extends StatelessWidget {
           if (item.interrupted)
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.stop_circle_outlined,
-                    size: 13,
-                    color: context.deniaMuted,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: ShapeDecoration(
+                  color: context.deniaWarning.withValues(alpha: 0.10),
+                  shape: StadiumBorder(
+                    side: BorderSide(
+                      color: context.deniaWarning.withValues(alpha: 0.25),
+                      width: 0.8,
+                    ),
                   ),
-                  const SizedBox(width: 5),
-                  Text(
-                    '已中断',
-                    style: TextStyle(fontSize: 11.5, color: context.deniaMuted),
-                  ),
-                ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.stop_circle_outlined,
+                      size: 13,
+                      color: context.deniaWarning,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '已中断',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: context.deniaWarning,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           if (item.streaming && hasBody)
             Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: BlinkingCaret(color: context.deniaMuted),
+              padding: const EdgeInsets.only(top: 4),
+              child: BlinkingCaret(
+                color: context.deniaText.withValues(alpha: 0.72),
+              ),
             ),
           if (showActions && !item.streaming && bodyText.isNotEmpty)
             _AssistantActions(text: bodyText, usage: item.usage),
@@ -339,19 +366,13 @@ class _WaitingReply extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const _LiveDot(),
+        const DeniaInkMark(size: 17),
         const SizedBox(width: 8),
         Text(
-          'Denia 正在思考',
-          style: TextStyle(fontSize: 12.5, color: context.deniaMuted),
-        ),
-        const SizedBox(width: 9),
-        SizedBox(
-          width: 12,
-          height: 12,
-          child: CircularProgressIndicator(
-            strokeWidth: 1.5,
-            color: context.deniaFaint,
+          '思考中…',
+          style: TextStyle(
+            fontSize: 13,
+            color: context.deniaTertiary,
           ),
         ),
       ],
@@ -375,22 +396,37 @@ class _AssistantActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(top: 2),
+      padding: const EdgeInsets.only(top: 6),
       child: Row(
         children: [
-          TextButton.icon(
-            onPressed: () => _copy(context),
-            icon: const Icon(Icons.copy_rounded, size: 13),
-            label: const Text('复制'),
-            style: TextButton.styleFrom(
-              foregroundColor: context.deniaMuted,
-              minimumSize: const Size(0, 30),
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              visualDensity: VisualDensity.compact,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              textStyle: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
+          Material(
+            color: Colors.transparent,
+            shape: const StadiumBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _copy(context),
+              customBorder: const StadiumBorder(),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.copy_rounded,
+                      size: 13,
+                      color: context.deniaTertiary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '复制',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: context.deniaTertiary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -398,7 +434,11 @@ class _AssistantActions extends StatelessWidget {
           if (usage != null && usage!.outputTokens > 0)
             Text(
               '${compactTokens(usage!.outputTokens)} tokens',
-              style: TextStyle(fontSize: 10.5, color: context.deniaFaint),
+              style: monoStyle(
+                context,
+                size: 11,
+                color: context.deniaFaint,
+              ),
             ),
         ],
       ),
@@ -427,117 +467,92 @@ class _NoticeViewState extends State<NoticeView> {
       _ => context.deniaMuted,
     };
     final icon = switch (item.kind) {
-      NoticeKind.error => Icons.error_outline,
-      NoticeKind.warning => Icons.info_outline,
-      NoticeKind.compaction => Icons.compress,
-      NoticeKind.command => Icons.chevron_right,
-      NoticeKind.info => Icons.info_outline,
+      NoticeKind.error => Icons.error_outline_rounded,
+      NoticeKind.warning => Icons.warning_amber_rounded,
+      NoticeKind.compaction => Icons.compress_rounded,
+      NoticeKind.command => Icons.terminal_rounded,
+      NoticeKind.info => Icons.info_outline_rounded,
     };
     final expandable =
         item.kind == NoticeKind.compaction ||
         (item.kind == NoticeKind.command && item.text.length > 240);
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: expandable ? () => setState(() => _expanded = !_expanded) : null,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: context.deniaSurface,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: item.kind == NoticeKind.error
-                  ? color.withValues(alpha: 0.35)
-                  : context.deniaBorder,
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Material(
+        color: item.kind == NoticeKind.error
+            ? context.deniaDanger.withValues(alpha: 0.07)
+            : context.deniaLayer2,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: expandable
+              ? () => setState(() => _expanded = !_expanded)
+              : null,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: item.kind == NoticeKind.error
+                    ? color.withValues(alpha: 0.25)
+                    : context.deniaBorderSubtle,
+                width: 0.8,
+              ),
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(icon, size: 14, color: color),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      item.title,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.4,
-                        fontWeight: FontWeight.w500,
-                        color: item.kind == NoticeKind.info
-                            ? context.deniaMuted
-                            : color,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, size: 15, color: color),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        item.title,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.35,
+                          fontWeight: FontWeight.w500,
+                          color: item.kind == NoticeKind.info
+                              ? context.deniaMuted
+                              : color,
+                        ),
                       ),
                     ),
-                  ),
-                  if (expandable)
-                    Icon(
-                      _expanded ? Icons.expand_less : Icons.expand_more,
-                      size: 16,
-                      color: context.deniaFaint,
-                    ),
-                ],
-              ),
-              if (item.text.trim().isNotEmpty && (_expanded || !expandable))
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 20),
-                  child: item.kind == NoticeKind.command
-                      ? Text(
-                          item.text,
-                          style: monoStyle(context, size: 11.5),
-                          maxLines: _expanded ? null : 6,
-                          overflow: _expanded ? null : TextOverflow.ellipsis,
-                        )
-                      : Text(
-                          item.text,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            height: 1.55,
-                            color: context.deniaMuted,
-                          ),
-                        ),
+                    if (expandable)
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: context.deniaTertiary,
+                      ),
+                  ],
                 ),
-            ],
+                if (item.text.trim().isNotEmpty && (_expanded || !expandable))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, left: 22),
+                    child: item.kind == NoticeKind.command
+                        ? Text(
+                            item.text,
+                            style: monoStyle(context, size: 11.5),
+                            maxLines: _expanded ? null : 6,
+                            overflow: _expanded ? null : TextOverflow.ellipsis,
+                          )
+                        : Text(
+                            item.text,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.55,
+                              color: context.deniaMuted,
+                            ),
+                          ),
+                  ),
+              ],
+            ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LiveDot extends StatefulWidget {
-  const _LiveDot();
-
-  @override
-  State<_LiveDot> createState() => _LiveDotState();
-}
-
-class _LiveDotState extends State<_LiveDot>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: Tween<double>(begin: 0.25, end: 1).animate(_controller),
-      child: Container(
-        width: 5,
-        height: 5,
-        decoration: BoxDecoration(
-          color: context.deniaSuccess,
-          shape: BoxShape.circle,
         ),
       ),
     );
@@ -557,7 +572,7 @@ class _BlinkingCaretState extends State<BlinkingCaret>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 700),
+    duration: const Duration(milliseconds: 650),
   )..repeat(reverse: true);
 
   @override
@@ -569,10 +584,10 @@ class _BlinkingCaretState extends State<BlinkingCaret>
   @override
   Widget build(BuildContext context) {
     return FadeTransition(
-      opacity: Tween<double>(begin: 0.2, end: 0.9).animate(_controller),
+      opacity: Tween<double>(begin: 0.2, end: 0.92).animate(_controller),
       child: Container(
-        width: 7,
-        height: 14,
+        width: 2.2,
+        height: 15,
         decoration: BoxDecoration(
           color: widget.color,
           borderRadius: BorderRadius.circular(2),

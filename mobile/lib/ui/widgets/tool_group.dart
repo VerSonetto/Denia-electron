@@ -4,10 +4,7 @@ import '../../models/transcript.dart';
 import '../../theme.dart';
 import 'tool_card.dart';
 
-/// A run of consecutive tool calls, folded into one quiet summary row while it
-/// runs or after it finishes. Expanding it shows the individual rows on a thin
-/// thread, so a long tool chain does not turn the transcript into a stack of
-/// cards.
+/// Consecutive tool executions bundled into a quiet collapsible trace group.
 class ToolGroupView extends StatefulWidget {
   const ToolGroupView({super.key, required this.tools});
 
@@ -37,8 +34,6 @@ class _ToolGroupViewState extends State<ToolGroupView> {
       _expanded = true;
       return;
     }
-    // Let a completed chain settle closed unless the reader opened it while it
-    // was running.
     if (!_running && wasRunning && !_touched) {
       _expanded = false;
     }
@@ -58,32 +53,54 @@ class _ToolGroupViewState extends State<ToolGroupView> {
         ? names.join(' · ')
         : '${names.take(3).join(' · ')} +${names.length - 3}';
     final error = widget.tools.any((tool) => tool.result?.isError == true);
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 7),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Material(
-            color: Colors.transparent,
+            color: context.deniaHoverFill,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
               onTap: _toggle,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 7.5,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: error
+                        ? context.deniaDanger.withValues(alpha: 0.28)
+                        : _running
+                        ? context.deniaBorderStrong
+                        : context.deniaBorderSubtle,
+                    width: 0.8,
+                  ),
+                ),
                 child: Row(
                   children: [
                     Icon(
-                      Icons.account_tree_outlined,
-                      size: 15,
-                      color: error ? context.deniaDanger : context.deniaMuted,
+                      Icons.layers_outlined,
+                      size: 14.5,
+                      color: error
+                          ? context.deniaDanger
+                          : _running
+                          ? context.deniaText
+                          : context.deniaTertiary,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 7),
                     Text(
                       '${widget.tools.length} 个工具调用',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w500,
-                        height: 1.25,
+                        height: 1.2,
+                        color: context.deniaMuted,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -92,45 +109,44 @@ class _ToolGroupViewState extends State<ToolGroupView> {
                         summary,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.3,
-                          color: context.deniaFaint,
-                          fontFamily: 'monospace',
-                        ),
+                        style: monoStyle(
+                          context,
+                          size: 11,
+                          color: context.deniaTertiary,
+                        ).copyWith(height: 1.25),
                       ),
                     ),
                     const SizedBox(width: 8),
                     if (_running)
                       SizedBox(
-                        width: 12,
-                        height: 12,
+                        width: 11,
+                        height: 11,
                         child: CircularProgressIndicator(
                           strokeWidth: 1.5,
-                          color: context.deniaMuted,
+                          color: context.deniaText,
                         ),
                       )
                     else if (error)
                       Icon(
                         Icons.error_outline_rounded,
-                        size: 15,
+                        size: 14,
                         color: context.deniaDanger,
                       )
                     else
                       Icon(
                         Icons.check_rounded,
-                        size: 15,
-                        color: context.deniaFaint,
+                        size: 13.5,
+                        color: context.deniaTertiary,
                       ),
-                    const SizedBox(width: 2),
+                    const SizedBox(width: 3),
                     AnimatedRotation(
                       turns: _expanded ? 0.5 : 0,
                       duration: const Duration(milliseconds: 180),
                       curve: Curves.easeOut,
                       child: Icon(
-                        Icons.expand_more_rounded,
-                        size: 16,
-                        color: context.deniaFaint,
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 15,
+                        color: context.deniaTertiary,
                       ),
                     ),
                   ],
@@ -144,15 +160,20 @@ class _ToolGroupViewState extends State<ToolGroupView> {
             alignment: Alignment.topLeft,
             child: _expanded
                 ? Padding(
-                    padding: const EdgeInsets.only(left: 7, bottom: 2),
+                    padding: const EdgeInsets.only(left: 10, top: 5, bottom: 2),
                     child: Container(
                       width: double.infinity,
                       decoration: BoxDecoration(
                         border: Border(
-                          left: BorderSide(color: context.deniaBorder),
+                          left: BorderSide(
+                            color: _running
+                                ? context.deniaBorderStrong
+                                : context.deniaBorder,
+                            width: 1.5,
+                          ),
                         ),
                       ),
-                      padding: const EdgeInsets.only(left: 10),
+                      padding: const EdgeInsets.only(left: 8),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [

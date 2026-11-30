@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/format.dart';
 import '../../models/session.dart';
 import '../../theme.dart';
+import 'denia_logo.dart';
 import 'input_surface.dart';
 
 String _effortLabel(String id) {
@@ -28,18 +29,9 @@ String _defaultEffort(ModelOption model) {
   return model.efforts.first;
 }
 
-/// Fetches (or refreshes) the catalog while the sheet is already visible.
-/// [force] asks the host again even when an empty catalog is cached.
 typedef ModelCatalogLoader =
     Future<({ModelCatalog? catalog, String? error})> Function({bool force});
 
-/// A single-panel model picker: search, provider filters, current model first,
-/// and inline thinking-effort chips. Picking a model with more than one effort
-/// reveals its chips instead of closing; picking a chip commits both.
-///
-/// [catalog] may be null when the first fetch is still running or failed;
-/// [loader] then fills the sheet and lets the user retry instead of leaving an
-/// empty panel behind.
 Future<ModelChoice?> showModelPicker({
   required BuildContext context,
   required ModelCatalog? catalog,
@@ -51,7 +43,7 @@ Future<ModelChoice?> showModelPicker({
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withValues(alpha: 0.44),
+    barrierColor: Colors.black.withValues(alpha: 0.52),
     builder: (sheetContext) {
       final insets = MediaQuery.viewInsetsOf(sheetContext).bottom;
       final screen = MediaQuery.sizeOf(sheetContext).height;
@@ -163,7 +155,6 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
 
   List<ModelGroup> get _visibleGroups {
     final q = _query.trim();
-    // A growable copy: the current provider is promoted with removeAt below.
     var groups = List<ModelGroup>.of(_baseGroups);
     if (_provider != null) {
       groups = groups.where((group) => group.id == _provider).toList();
@@ -269,14 +260,13 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
       if (showHeaders) {
         rows.add(
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 3),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
             child: Text(
-              group.name.toUpperCase(),
+              group.name,
               style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.8,
-                color: context.deniaMuted,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: context.deniaTertiary,
               ),
             ),
           ),
@@ -304,8 +294,9 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
 
     return Container(
       decoration: BoxDecoration(
-        color: context.deniaBg,
+        color: context.deniaLayer2,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border.all(color: context.deniaBorder, width: 0.8),
       ),
       clipBehavior: Clip.antiAlias,
       child: SafeArea(
@@ -315,33 +306,32 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
             Container(
               width: 36,
               height: 4,
-              margin: const EdgeInsets.only(top: 9, bottom: 4),
+              margin: const EdgeInsets.only(top: 10, bottom: 2),
               decoration: BoxDecoration(
-                color: context.deniaMuted.withValues(alpha: 0.35),
+                color: context.deniaText.withValues(alpha: 0.2),
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 10, 8),
+              padding: const EdgeInsets.fromLTRB(20, 4, 14, 10),
               child: Row(
                 children: [
                   const Expanded(
                     child: Text(
                       '选择模型',
                       style: TextStyle(
-                        fontSize: 18,
+                        fontSize: 17,
                         fontWeight: FontWeight.w600,
-                        letterSpacing: -0.2,
+                        letterSpacing: -0.25,
                       ),
                     ),
                   ),
                   IconButton(
                     tooltip: '关闭',
-                    visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.of(context).pop(),
                     icon: Icon(
                       Icons.close_rounded,
-                      size: 20,
+                      size: 19,
                       color: context.deniaMuted,
                     ),
                   ),
@@ -352,26 +342,30 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: InputSurface(
-                  radius: 14,
+                  radius: 999,
+                  frosted: false,
+                  elevated: false,
+                  fillColor: context.deniaRaised,
                   child: TextField(
                     controller: _search,
                     onChanged: (value) => setState(() => _query = value),
                     textInputAction: TextInputAction.search,
                     style: const TextStyle(fontSize: 14),
+                    cursorColor: context.deniaText,
                     decoration: InputDecoration(
                       isDense: true,
                       filled: false,
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
-                      hintText: '搜索模型或提供商',
+                      hintText: '搜索模型名称或服务商…',
                       prefixIcon: Icon(
                         Icons.search_rounded,
-                        size: 19,
-                        color: context.deniaMuted,
+                        size: 18,
+                        color: context.deniaTertiary,
                       ),
                       prefixIconConstraints: const BoxConstraints(
-                        minWidth: 38,
+                        minWidth: 40,
                         minHeight: 38,
                       ),
                       suffixIcon: _query.isEmpty
@@ -389,7 +383,7 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                         minWidth: 36,
                         minHeight: 36,
                       ),
-                      contentPadding: const EdgeInsets.fromLTRB(0, 11, 8, 11),
+                      contentPadding: const EdgeInsets.fromLTRB(0, 10, 8, 10),
                     ),
                   ),
                 ),
@@ -405,7 +399,7 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                   separatorBuilder: (_, _) => const SizedBox(width: 6),
                   itemBuilder: (context, index) {
                     final group = index == 0 ? null : groups[index - 1];
-                    return _ProviderChip(
+                    return _ProviderTab(
                       label: group?.name ?? '全部',
                       selected: _provider == group?.id,
                       onTap: () => setState(() => _provider = group?.id),
@@ -414,7 +408,7 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                 ),
               ),
             ],
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Expanded(child: _buildContent(rows)),
           ],
         ),
@@ -450,8 +444,8 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
   }
 }
 
-class _ProviderChip extends StatelessWidget {
-  const _ProviderChip({
+class _ProviderTab extends StatelessWidget {
+  const _ProviderTab({
     required this.label,
     required this.selected,
     required this.onTap,
@@ -464,23 +458,30 @@ class _ProviderChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? context.deniaText : Colors.transparent,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? Colors.transparent : context.deniaBorder,
-          width: 0.5,
-        ),
-      ),
+      color: selected ? context.deniaText : context.deniaHoverFill,
+      shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        customBorder: const StadiumBorder(),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: ShapeDecoration(
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: selected
+                    ? context.deniaText
+                    : context.deniaBorderSubtle,
+                width: 0.8,
+              ),
+            ),
+          ),
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               color: selected ? context.deniaBg : context.deniaMuted,
             ),
           ),
@@ -514,36 +515,43 @@ class _ModelTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final description = model.description?.trim() ?? '';
+    final activeEffort = effort.isEmpty
+        ? (model.defaultEffort ??
+              (model.efforts.isNotEmpty ? model.efforts.first : ''))
+        : effort;
     final details = [
       if (showProvider) providerName,
       if (description.isNotEmpty) description,
       if (model.contextWindow != null)
         '${compactNumber(model.contextWindow)} 上下文',
-      if (model.efforts.isNotEmpty)
-        '思考 ${_effortLabel(effort.isEmpty ? (model.defaultEffort ?? model.efforts.first) : effort)}',
+      if (model.efforts.isNotEmpty) '推理 ${_effortLabel(activeEffort)}',
     ].join(' · ');
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3.5),
       child: Material(
-        color: expanded ? context.deniaSurface : Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
+        color: selected
+            ? context.deniaActiveFill
+            : expanded
+            ? context.deniaRaised
+            : context.deniaSurface,
+        borderRadius: BorderRadius.circular(16),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             curve: Curves.easeOut,
-            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+            padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(16),
               border: Border.all(
-                color: expanded
+                color: selected
+                    ? context.deniaBorderStrong
+                    : expanded
                     ? context.deniaBorder
-                    : selected
-                    ? context.deniaBorder.withValues(alpha: 0.5)
-                    : Colors.transparent,
-                width: 0.5,
+                    : context.deniaBorderSubtle,
+                width: 0.8,
               ),
             ),
             child: Column(
@@ -551,17 +559,23 @@ class _ModelTile extends StatelessWidget {
               children: [
                 Row(
                   children: [
+                    if (model.efforts.isNotEmpty) ...[
+                      DeniaEffortMeter(effort: activeEffort, height: 13),
+                      const SizedBox(width: 8),
+                    ],
                     Expanded(
                       child: Text(
                         model.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 13.5,
+                          fontSize: 14,
                           fontWeight: selected
                               ? FontWeight.w600
                               : FontWeight.w500,
-                          letterSpacing: -0.1,
+                          letterSpacing: -0.15,
+                          color: context.deniaText,
+                          height: 1.25,
                         ),
                       ),
                     ),
@@ -570,20 +584,20 @@ class _ModelTile extends StatelessWidget {
                         padding: const EdgeInsets.only(left: 6),
                         child: Icon(
                           Icons.check_rounded,
-                          size: 16,
+                          size: 17,
                           color: context.deniaText,
                         ),
                       ),
                     if (model.efforts.length > 1)
                       Padding(
-                        padding: const EdgeInsets.only(left: 3),
+                        padding: const EdgeInsets.only(left: 4),
                         child: AnimatedRotation(
                           turns: expanded ? 0.5 : 0,
                           duration: const Duration(milliseconds: 160),
                           child: Icon(
-                            Icons.expand_more_rounded,
-                            size: 17,
-                            color: context.deniaMuted,
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                            color: context.deniaTertiary,
                           ),
                         ),
                       ),
@@ -591,15 +605,15 @@ class _ModelTile extends StatelessWidget {
                 ),
                 if (details.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 2),
+                    padding: const EdgeInsets.only(top: 3),
                     child: Text(
                       details,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 10.8,
+                        fontSize: 11.5,
                         height: 1.35,
-                        color: context.deniaMuted,
+                        color: context.deniaTertiary,
                       ),
                     ),
                   ),
@@ -609,34 +623,46 @@ class _ModelTile extends StatelessWidget {
                   alignment: Alignment.topCenter,
                   child: expanded
                       ? Padding(
-                          padding: const EdgeInsets.only(top: 9),
-                          child: Row(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Text(
-                                  '思考强度',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: context.deniaMuted,
-                                  ),
-                                ),
+                              Divider(
+                                height: 1,
+                                color: context.deniaBorderSubtle,
                               ),
-                              const SizedBox(width: 9),
-                              Expanded(
-                                child: Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final level in model.efforts)
-                                      _EffortChip(
-                                        label: _effortLabel(level),
-                                        selected: level == effort,
-                                        onTap: () => onEffort(level),
+                              const SizedBox(height: 10),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Text(
+                                      '思考强度',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w500,
+                                        color: context.deniaTertiary,
                                       ),
-                                  ],
-                                ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final level in model.efforts)
+                                          _EffortChip(
+                                            effortId: level,
+                                            label: _effortLabel(level),
+                                            selected: level == effort,
+                                            onTap: () => onEffort(level),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
@@ -654,11 +680,13 @@ class _ModelTile extends StatelessWidget {
 
 class _EffortChip extends StatelessWidget {
   const _EffortChip({
+    required this.effortId,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
+  final String effortId;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -666,25 +694,38 @@ class _EffortChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? context.deniaText : context.deniaBg,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? Colors.transparent : context.deniaBorder,
-          width: 0.5,
-        ),
-      ),
+      color: selected ? context.deniaText : context.deniaHoverFill,
+      shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              color: selected ? context.deniaBg : context.deniaText,
+        customBorder: const StadiumBorder(),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          decoration: ShapeDecoration(
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: selected
+                    ? Colors.transparent
+                    : context.deniaBorderSubtle,
+                width: 0.8,
+              ),
             ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DeniaEffortMeter(effort: effortId, height: 10),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? context.deniaBg : context.deniaText,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -701,14 +742,10 @@ class _CatalogLoading extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(
-            width: 22,
-            height: 22,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
+          const DeniaInkMark(size: 26),
           const SizedBox(height: 12),
           Text(
-            '正在加载模型列表…',
+            '正在同步模型目录…',
             style: TextStyle(fontSize: 12.5, color: context.deniaMuted),
           ),
         ],
@@ -730,23 +767,23 @@ class _CatalogError extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.cloud_off_rounded, size: 26, color: context.deniaMuted),
+          Icon(Icons.cloud_off_rounded, size: 28, color: context.deniaTertiary),
           const SizedBox(height: 10),
           const Text(
             '模型目录加载失败',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 4),
           Text(
             message,
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 11.5, color: context.deniaMuted),
+            style: TextStyle(fontSize: 12.5, color: context.deniaMuted),
           ),
           if (onRetry != null) ...[
-            const SizedBox(height: 8),
-            TextButton.icon(
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
               onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
               label: const Text('重试'),
             ),
           ],
@@ -769,23 +806,27 @@ class _EmptyModels extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.search_off_rounded, size: 26, color: context.deniaMuted),
+          Icon(
+            Icons.search_off_rounded,
+            size: 28,
+            color: context.deniaTertiary,
+          ),
           const SizedBox(height: 10),
           Text(
             query.trim().isEmpty ? '没有可用模型' : '没有匹配的模型',
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 4),
           Text(
-            query.trim().isEmpty ? '请在电脑端检查模型目录' : '换一个关键词或提供商试试',
+            query.trim().isEmpty ? '请在电脑端检查模型服务配置' : '换一个关键词或服务商试试',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 11.5, color: context.deniaMuted),
+            style: TextStyle(fontSize: 12.5, color: context.deniaMuted),
           ),
           if (query.trim().isEmpty && onRetry != null) ...[
-            const SizedBox(height: 8),
-            TextButton.icon(
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
               onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
+              icon: const Icon(Icons.refresh_rounded, size: 17),
               label: const Text('重新获取'),
             ),
           ],

@@ -46,7 +46,7 @@ export function ViewportRow({ children, eager = false }: { children: ReactNode; 
       if (!intersects && (target.contains(document.activeElement) ||
         (!selection?.isCollapsed && (target.contains(selection?.anchorNode ?? null) ||
           target.contains(selection?.focusNode ?? null))) ||
-        target.querySelector('.process-body, .disc-body, .ask-card, [aria-expanded="true"]'))) return
+        target.querySelector('.process-body, .disc-body, details[open], [aria-expanded="true"]'))) return
       if (!intersects) heightRef.current = target.getBoundingClientRect().height
       setVisible(intersects)
     })

@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import type { AskAnswer } from '../../types'
 import { t } from '../../i18n'
 import { useConversationFoldMode } from '../../features/conversation/foldMode'
 import {
@@ -14,15 +13,7 @@ import { NodeView } from './NodeView'
 import { ProcessGroup } from './ProcessGroupRow'
 import { ToolGroup } from './ToolGroupRow'
 
-export function TurnOverview({
-  row,
-  onAskAnswer,
-  onAskCancel,
-}: {
-  row: OverviewRow
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  onAskCancel?: (requestId: string) => void
-}) {
+export function TurnOverview({ row }: { row: OverviewRow }) {
   const [open, setOpen] = useState(row.defaultOpen)
   const mode = useConversationFoldMode()
   const children = useMemo(() => {
@@ -64,8 +55,6 @@ export function TurnOverview({
               <NodeView
                 key={transcriptNodeKey(child.node)}
                 node={child.node}
-                onAskAnswer={onAskAnswer}
-                onAskCancel={onAskCancel}
               />
             ),
           )}

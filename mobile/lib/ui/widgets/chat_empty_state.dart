@@ -20,34 +20,33 @@ class ChatSuggestion {
 
 const _suggestions = <ChatSuggestion>[
   ChatSuggestion(
-    icon: Icons.folder_open_rounded,
-    label: '看看项目',
-    detail: '目录结构与关键模块',
+    icon: Icons.account_tree_outlined,
+    label: '梳理项目结构',
+    detail: '总结目录模块与启动链路',
     prompt: '帮我看看当前项目：先总结目录结构、主要模块和启动方式。',
   ),
   ChatSuggestion(
     icon: Icons.science_outlined,
-    label: '运行测试',
-    detail: '执行并解释结果',
+    label: '运行现有测试',
+    detail: '执行测试套件并定位异常',
     prompt: '运行当前项目现有的测试，并告诉我结果和失败原因。',
   ),
   ChatSuggestion(
     icon: Icons.code_rounded,
-    label: '解释代码',
-    detail: '挑核心路径讲清楚',
+    label: '拆解核心代码',
+    detail: '剖析关键模块与状态流转',
     prompt: '挑当前项目最核心的一段代码，解释它解决的问题和关键流程。',
   ),
   ChatSuggestion(
     icon: Icons.checklist_rounded,
-    label: '整理待办',
-    detail: '从现状推导下一步',
+    label: '规划后续任务',
+    detail: '结合仓库现状整理待办',
     prompt: '根据当前仓库状态，整理一份接下来可以执行的待办清单。',
   ),
 ];
 
-/// Empty new-chat surface: greeting, four starting points and one quiet tip.
-/// Cards fill the composer instead of sending immediately, so the reader can
-/// edit the prompt before it reaches the host.
+/// Calm centered conversation hero evolved from Denia Desktop (`conversation.css`).
+/// Selecting a starter chip populates the composer draft for immediate refinement.
 class ChatEmptyState extends StatefulWidget {
   const ChatEmptyState({super.key, required this.onSuggestion});
 
@@ -61,7 +60,7 @@ class _ChatEmptyStateState extends State<ChatEmptyState>
     with SingleTickerProviderStateMixin {
   late final AnimationController _enter = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 650),
+    duration: const Duration(milliseconds: 520),
   )..forward();
 
   @override
@@ -70,61 +69,39 @@ class _ChatEmptyStateState extends State<ChatEmptyState>
     super.dispose();
   }
 
-  String get _greeting {
-    final hour = DateTime.now().hour;
-    if (hour >= 5 && hour < 11) return '早上好';
-    if (hour >= 11 && hour < 14) return '中午好';
-    if (hour >= 14 && hour < 18) return '下午好';
-    if (hour >= 18 && hour < 23) return '晚上好';
-    return '夜深了';
-  }
-
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(22, 26, 22, 26),
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 168),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: (constraints.maxHeight - 52).clamp(0, double.infinity),
+              minHeight: (constraints.maxHeight - 192).clamp(
+                0,
+                double.infinity,
+              ),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _Reveal(
                   controller: _enter,
                   index: 0,
-                  child: Center(child: DeniaLogo(size: 42, radius: 13)),
+                  child: const DeniaLogo(size: 46),
                 ),
                 const SizedBox(height: 18),
                 _Reveal(
                   controller: _enter,
                   index: 1,
-                  child: Text(
-                    _greeting,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: 0.8,
-                      color: context.deniaMuted,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                _Reveal(
-                  controller: _enter,
-                  index: 2,
                   child: const Text(
-                    '今天想做什么？',
+                    '今天想推进什么工作？',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.w600,
-                      letterSpacing: -0.6,
+                      letterSpacing: -0.55,
                       height: 1.2,
                     ),
                   ),
@@ -132,53 +109,30 @@ class _ChatEmptyStateState extends State<ChatEmptyState>
                 const SizedBox(height: 8),
                 _Reveal(
                   controller: _enter,
-                  index: 3,
-                  child: Text(
-                    '消息会发送到电脑上的 Denia。\n工具调用、结果和审批都会实时回到手机。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.65,
-                      color: context.deniaMuted,
+                  index: 2,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    child: Text(
+                      '指令将直达桌面端 Denia 代理，思考过程、工具调用与权限确认实时同步。',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.55,
+                        color: context.deniaMuted,
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 26),
+                const SizedBox(height: 28),
                 _Reveal(
                   controller: _enter,
-                  index: 4,
-                  child: _SuggestionGrid(
+                  index: 3,
+                  child: _StarterGrid(
                     suggestions: _suggestions,
                     onTap: (suggestion) {
                       HapticFeedback.lightImpact();
                       widget.onSuggestion(suggestion.prompt);
                     },
-                  ),
-                ),
-                const SizedBox(height: 18),
-                _Reveal(
-                  controller: _enter,
-                  index: 5,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.lightbulb_outline_rounded,
-                        size: 13,
-                        color: context.deniaFaint,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          '运行中可以继续发送引导，不会打断当前轮次',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            height: 1.4,
-                            color: context.deniaFaint,
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
                 ),
               ],
@@ -190,8 +144,8 @@ class _ChatEmptyStateState extends State<ChatEmptyState>
   }
 }
 
-class _SuggestionGrid extends StatelessWidget {
-  const _SuggestionGrid({required this.suggestions, required this.onTap});
+class _StarterGrid extends StatelessWidget {
+  const _StarterGrid({required this.suggestions, required this.onTap});
 
   final List<ChatSuggestion> suggestions;
   final ValueChanged<ChatSuggestion> onTap;
@@ -200,26 +154,29 @@ class _SuggestionGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = (constraints.maxWidth - 10) / 2;
+        final width = ((constraints.maxWidth - 10) / 2).clamp(120.0, 360.0);
         return Wrap(
           spacing: 10,
           runSpacing: 10,
+          alignment: WrapAlignment.center,
           children: [
             for (final suggestion in suggestions)
               SizedBox(
                 width: width,
                 child: Material(
-                  color: context.deniaSurface,
-                  borderRadius: BorderRadius.circular(14),
+                  color: context.deniaSurface.withValues(alpha: 0.86),
+                  borderRadius: BorderRadius.circular(18),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap: () => onTap(suggestion),
                     child: Container(
-                      height: 88,
-                      padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
+                      padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: context.deniaBorder),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: context.deniaBorderSubtle,
+                          width: 0.8,
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -229,26 +186,26 @@ class _SuggestionGrid extends StatelessWidget {
                             size: 17,
                             color: context.deniaMuted,
                           ),
-                          const Spacer(),
+                          const SizedBox(height: 10),
                           Text(
                             suggestion.label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 12.8,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
                               letterSpacing: -0.1,
                             ),
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
                             suggestion.detail,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 10.5,
-                              height: 1.3,
-                              color: context.deniaFaint,
+                              fontSize: 11.5,
+                              height: 1.35,
+                              color: context.deniaTertiary,
                             ),
                           ),
                         ],
@@ -277,7 +234,7 @@ class _Reveal extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final start = (index * 0.07).clamp(0.0, 0.55);
+    final start = (index * 0.08).clamp(0.0, 0.55);
     final animation = CurvedAnimation(
       parent: controller,
       curve: Interval(start, 1, curve: Curves.easeOutCubic),

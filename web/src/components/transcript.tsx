@@ -13,7 +13,7 @@ import {
   withCompacting,
   type TranscriptNode,
 } from '../fold'
-import type { AskAnswer, UserMessageImage } from '../types'
+import type { UserMessageImage } from '../types'
 import { UserMessageBubble } from './UserMessageImages'
 import { ViewportRow } from './ViewportRow'
 import { NodeView } from './transcript/NodeView'
@@ -30,8 +30,6 @@ export function Transcript({
   onRewind,
   onFork,
   onLoopContinue,
-  onAskAnswer,
-  onAskCancel,
 }: {
   nodes: TranscriptNode[]
   /** 会话头 cwd:收尾产物行里相对路径的锚点。 */
@@ -49,10 +47,6 @@ export function Transcript({
   onFork?: (seq: number) => void
   /** 死循环提示行点「继续」:自动发送继续消息。 */
   onLoopContinue?: () => void
-  /** 回答一组模型提问(`ask` 工具)。 */
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  /** 取消一组模型提问。 */
-  onAskCancel?: (requestId: string) => void
 }) {
   // 压缩中占位行不进 nodes state:它是纯本地的瞬时状态,不该污染事件流
   // fold 的结果(否则重拉快照/切视图时会出现幽灵行)。
@@ -120,30 +114,22 @@ export function Transcript({
             onRewind={onRewind}
             onFork={onFork}
             onLoopContinue={onLoopContinue}
-            onAskAnswer={onAskAnswer}
-            onAskCancel={onAskCancel}
             showActions={showActions}
           />
         ) : row.kind === 'tool-group' ? (
           <ToolGroup
             key={key}
             row={row}
-            onAskAnswer={onAskAnswer}
-            onAskCancel={onAskCancel}
           />
         ) : row.kind === 'process-group' ? (
           <ProcessGroup
             key={key}
             row={row}
-            onAskAnswer={onAskAnswer}
-            onAskCancel={onAskCancel}
           />
         ) : (
           <TurnOverview
             key={key}
             row={row}
-            onAskAnswer={onAskAnswer}
-            onAskCancel={onAskCancel}
           />
         )
         // 父代理来信与用户消息一样常驻(不虚拟化),否则长会话向上翻页时

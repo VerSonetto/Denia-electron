@@ -7,9 +7,7 @@ import '../../core/format.dart';
 import '../../models/transcript.dart';
 import '../../theme.dart';
 
-/// One tool call as a quiet, single-line row. The default state is collapsed:
-/// the transcript stays readable, and a tap opens the arguments/output in a
-/// code well below. Consecutive calls are grouped by [ToolGroupView].
+/// Quiet inline trace row for a single tool execution (`conversation.css`).
 class ToolCard extends StatefulWidget {
   const ToolCard({super.key, required this.item});
 
@@ -29,57 +27,76 @@ class _ToolCardState extends State<ToolCard> {
     final isError = result?.isError ?? false;
     final summary = _summary(item);
     final expandable = item.hasExpandableBody;
+
+    final iconColor = isError
+        ? context.deniaDanger
+        : item.isRunning
+        ? context.deniaText
+        : context.deniaTertiary;
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
+      padding: const EdgeInsets.only(bottom: 5),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Material(
-            color: Colors.transparent,
+            color: item.isRunning || _expanded
+                ? context.deniaHoverFill
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(11),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
               onTap: expandable
                   ? () => setState(() => _expanded = !_expanded)
                   : null,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
+              borderRadius: BorderRadius.circular(11),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 6.5,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: isError
+                        ? context.deniaDanger.withValues(alpha: 0.28)
+                        : (item.isRunning || _expanded)
+                        ? context.deniaBorderSubtle
+                        : Colors.transparent,
+                    width: 0.8,
+                  ),
+                ),
                 child: Row(
                   children: [
                     Icon(
                       _iconFor(item.name),
-                      size: 15,
-                      color: isError ? context.deniaDanger : context.deniaMuted,
+                      size: 14,
+                      color: iconColor,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 7),
                     Text(
                       item.name,
-                      style: const TextStyle(
-                        fontSize: 12.8,
-                        fontWeight: FontWeight.w500,
-                        height: 1.25,
-                      ),
+                      style: monoStyle(
+                        context,
+                        size: 12,
+                        weight: FontWeight.w500,
+                        color: isError
+                            ? context.deniaDanger
+                            : context.deniaMuted,
+                      ).copyWith(height: 1.2),
                     ),
                     if (summary.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        '·',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.deniaFaint,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 7),
                       Expanded(
                         child: Text(
                           summary,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.8,
-                            height: 1.3,
-                            color: context.deniaMuted,
-                            fontFamily: 'monospace',
-                          ),
+                          style: monoStyle(
+                            context,
+                            size: 11.5,
+                            color: context.deniaTertiary,
+                          ).copyWith(height: 1.25),
                         ),
                       ),
                     ] else
@@ -87,15 +104,15 @@ class _ToolCardState extends State<ToolCard> {
                     const SizedBox(width: 8),
                     _StatusMark(running: item.isRunning, isError: isError),
                     if (expandable) ...[
-                      const SizedBox(width: 2),
+                      const SizedBox(width: 3),
                       AnimatedRotation(
                         turns: _expanded ? 0.5 : 0,
                         duration: const Duration(milliseconds: 180),
                         curve: Curves.easeOut,
                         child: Icon(
-                          Icons.expand_more_rounded,
-                          size: 16,
-                          color: context.deniaFaint,
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 15,
+                          color: context.deniaTertiary,
                         ),
                       ),
                     ],
@@ -110,7 +127,7 @@ class _ToolCardState extends State<ToolCard> {
             alignment: Alignment.topCenter,
             child: _expanded && expandable
                 ? Padding(
-                    padding: const EdgeInsets.fromLTRB(23, 2, 2, 8),
+                    padding: const EdgeInsets.fromLTRB(8, 5, 0, 6),
                     child: _ToolDetail(item: item),
                   )
                 : const SizedBox(width: double.infinity),
@@ -131,22 +148,26 @@ class _StatusMark extends StatelessWidget {
   Widget build(BuildContext context) {
     if (running) {
       return SizedBox(
-        width: 12,
-        height: 12,
+        width: 11,
+        height: 11,
         child: CircularProgressIndicator(
           strokeWidth: 1.5,
-          color: context.deniaMuted,
+          color: context.deniaText,
         ),
       );
     }
     if (isError) {
       return Icon(
         Icons.error_outline_rounded,
-        size: 15,
+        size: 14,
         color: context.deniaDanger,
       );
     }
-    return Icon(Icons.check_rounded, size: 15, color: context.deniaFaint);
+    return Icon(
+      Icons.check_rounded,
+      size: 13.5,
+      color: context.deniaTertiary,
+    );
   }
 }
 
@@ -161,19 +182,20 @@ class _ToolDetail extends StatelessWidget {
     final output = (result?.content ?? item.liveOutput).trimRight();
     final hasArgs = item.args.trim().isNotEmpty;
     final hasOutput = output.isNotEmpty || item.isRunning;
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+      padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: context.deniaSurface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: context.deniaBorder),
+        color: context.deniaLayer2,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: context.deniaBorderSubtle, width: 0.8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (hasArgs) ...[
-            _SectionLabel(text: '参数'),
+            const _SectionLabel(text: '参数'),
             const SizedBox(height: 5),
             _CodeWell(text: _prettyArgs(item.args), maxHeight: 180),
           ],
@@ -199,8 +221,8 @@ class _ToolDetail extends StatelessWidget {
                       padding: const EdgeInsets.all(4),
                       child: Icon(
                         Icons.copy_rounded,
-                        size: 14,
-                        color: context.deniaMuted,
+                        size: 13,
+                        color: context.deniaTertiary,
                       ),
                     ),
                   ),
@@ -210,7 +232,7 @@ class _ToolDetail extends StatelessWidget {
             if (output.isEmpty)
               Text(
                 '等待输出…',
-                style: TextStyle(fontSize: 12, color: context.deniaMuted),
+                style: TextStyle(fontSize: 12, color: context.deniaTertiary),
               )
             else
               _CodeWell(
@@ -236,10 +258,9 @@ class _SectionLabel extends StatelessWidget {
     return Text(
       text,
       style: TextStyle(
-        fontSize: 9.5,
-        letterSpacing: 0.7,
-        fontWeight: FontWeight.w600,
-        color: color ?? context.deniaFaint,
+        fontSize: 11,
+        fontWeight: FontWeight.w500,
+        color: color ?? context.deniaTertiary,
       ),
     );
   }
@@ -259,10 +280,12 @@ class _CodeWell extends StatelessWidget {
       constraints: BoxConstraints(maxHeight: maxHeight),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: context.isDark
-            ? const Color(0xFF0C0C0C)
-            : const Color(0xFFF2F2F2),
-        borderRadius: BorderRadius.circular(9),
+        color: context.deniaCodeBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: context.deniaBorderSubtle,
+          width: 0.8,
+        ),
       ),
       child: SingleChildScrollView(
         child: SelectableText(
@@ -325,7 +348,7 @@ String _summary(ToolItem item) {
       }
     }
   } catch (_) {
-    // Not JSON; show the raw argument snippet.
+    // Non-JSON snippet
   }
   return collapseWhitespace(raw, max: 110);
 }
@@ -350,7 +373,8 @@ IconData _iconFor(String name) {
   }
   if (lower.contains('search') ||
       lower.contains('grep') ||
-      lower.contains('find')) {
+      lower.contains('find') ||
+      lower.contains('glob')) {
     return Icons.search_rounded;
   }
   if (lower.contains('web') ||
@@ -364,5 +388,5 @@ IconData _iconFor(String name) {
   if (lower.contains('agent') || lower.contains('task')) {
     return Icons.hub_outlined;
   }
-  return Icons.build_circle_outlined;
+  return Icons.handyman_outlined;
 }

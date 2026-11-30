@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { t } from '../../i18n'
 import type { ToolGroupRow as ToolGroupData } from '../../fold'
-import type { AskAnswer } from '../../types'
 import { IconChevron, IconGrep, IconTerminal } from '../icons'
 import { ToolRow } from './ToolRow'
 
@@ -25,15 +24,7 @@ function groupSummary(row: ToolGroupData): string {
   return parts.join(', ')
 }
 
-export function ToolGroup({
-  row,
-  onAskAnswer,
-  onAskCancel,
-}: {
-  row: ToolGroupData
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  onAskCancel?: (requestId: string) => void
-}) {
+export function ToolGroup({ row }: { row: ToolGroupData }) {
   const [open, setOpen] = useState(false)
   const running = row.tools.some((tool) => tool.result === undefined)
   return (
@@ -60,12 +51,7 @@ export function ToolGroup({
       {open && (
         <div className="disc-body tool-group-children">
           {row.tools.map((tool) => (
-            <ToolRow
-              key={tool.callId}
-              node={tool}
-              onAskAnswer={onAskAnswer}
-              onAskCancel={onAskCancel}
-            />
+            <ToolRow key={tool.callId} node={tool} />
           ))}
         </div>
       )}

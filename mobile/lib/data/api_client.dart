@@ -5,6 +5,7 @@ import 'dart:io';
 import '../core/constants.dart';
 import '../core/errors.dart';
 import '../core/json.dart';
+import '../models/ask.dart';
 import '../models/context_usage.dart';
 import '../models/session.dart';
 import 'sse.dart';
@@ -224,6 +225,22 @@ class DeniaApi {
       'POST',
       '/api/sessions/${Uri.encodeComponent(sessionId)}/approvals/${Uri.encodeComponent(requestId)}',
       body: {'decision': decision},
+    );
+  }
+
+  Future<void> settleAsk(
+    String sessionId,
+    String requestId,
+    List<AskAnswer> answers, {
+    bool cancel = false,
+  }) async {
+    await _json(
+      'POST',
+      '/api/sessions/${Uri.encodeComponent(sessionId)}/asks/${Uri.encodeComponent(requestId)}',
+      body: {
+        'answers': cancel ? const [] : answers.map((answer) => answer.toJson()).toList(),
+        if (cancel) 'cancel': true,
+      },
     );
   }
 

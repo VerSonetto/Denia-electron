@@ -62,30 +62,33 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-            errorBuilder: (context, error) => _CameraError(error: error),
-          ),
-          _ScannerOverlay(
-            hint: _hint,
-            onClose: () => Navigator.of(context).maybePop(),
-            torch: _torch,
-            onTorch: _toggleTorch,
-          ),
-        ],
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF090909),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            MobileScanner(
+              controller: _controller,
+              onDetect: _onDetect,
+              errorBuilder: (context, error) => _CameraError(error: error),
+            ),
+            _MonochromeReticleOverlay(
+              hint: _hint,
+              onClose: () => Navigator.of(context).maybePop(),
+              torch: _torch,
+              onTorch: _toggleTorch,
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _ScannerOverlay extends StatelessWidget {
-  const _ScannerOverlay({
+class _MonochromeReticleOverlay extends StatefulWidget {
+  const _MonochromeReticleOverlay({
     required this.hint,
     required this.onClose,
     required this.torch,
@@ -98,57 +101,45 @@ class _ScannerOverlay extends StatelessWidget {
   final Future<void> Function() onTorch;
 
   @override
+  State<_MonochromeReticleOverlay> createState() =>
+      _MonochromeReticleOverlayState();
+}
+
+class _MonochromeReticleOverlayState extends State<_MonochromeReticleOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _scanLine = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2400),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _scanLine.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final size = (constraints.maxWidth * 0.72).clamp(200.0, 300.0);
-        final top = (constraints.maxHeight - size) / 2;
-        final left = (constraints.maxWidth - size) / 2;
-        const shade = Color(0x99000000);
+        final boxSize = (constraints.maxWidth * 0.70).clamp(210.0, 290.0);
+        final top = (constraints.maxHeight - boxSize) / 2 - 12;
+        final left = (constraints.maxWidth - boxSize) / 2;
+        final cutout = Rect.fromLTWH(left, top, boxSize, boxSize);
+
         return Stack(
+          fit: StackFit.expand,
           children: [
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: top,
-              child: const ColoredBox(color: shade),
-            ),
-            Positioned(
-              top: top + size,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: const ColoredBox(color: shade),
-            ),
-            Positioned(
-              top: top,
-              left: 0,
-              width: left,
-              height: size,
-              child: const ColoredBox(color: shade),
-            ),
-            Positioned(
-              top: top,
-              right: 0,
-              width: left,
-              height: size,
-              child: const ColoredBox(color: shade),
-            ),
-            Positioned(
-              top: top,
-              left: left,
-              width: size,
-              height: size,
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    width: 2,
+            AnimatedBuilder(
+              animation: _scanLine,
+              builder: (context, _) {
+                return CustomPaint(
+                  painter: _WhiteReticlePainter(
+                    cutout: cutout,
+                    scanProgress: _scanLine.value,
                   ),
-                  borderRadius: BorderRadius.circular(22),
-                ),
-              ),
+                );
+              },
             ),
             Positioned(
               top: 0,
@@ -157,31 +148,22 @@ class _ScannerOverlay extends StatelessWidget {
               child: SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
+                    horizontal: 12,
+                    vertical: 6,
                   ),
                   child: Row(
                     children: [
-                      IconButton(
-                        onPressed: onClose,
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.black.withValues(alpha: 0.4),
-                          foregroundColor: Colors.white,
-                        ),
-                        icon: const Icon(Icons.close_rounded),
+                      _CircleOverlayKey(
+                        icon: Icons.close_rounded,
+                        onTap: widget.onClose,
                       ),
                       const Spacer(),
-                      IconButton(
-                        onPressed: onTorch,
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.black.withValues(alpha: 0.4),
-                          foregroundColor: torch ? Colors.amber : Colors.white,
-                        ),
-                        icon: Icon(
-                          torch
-                              ? Icons.flashlight_on_rounded
-                              : Icons.flashlight_off_rounded,
-                        ),
+                      _CircleOverlayKey(
+                        icon: widget.torch
+                            ? Icons.flashlight_on_rounded
+                            : Icons.flashlight_off_rounded,
+                        active: widget.torch,
+                        onTap: widget.onTorch,
                       ),
                     ],
                   ),
@@ -189,30 +171,47 @@ class _ScannerOverlay extends StatelessWidget {
               ),
             ),
             Positioned(
-              top: top - 64,
+              top: top - 56,
               left: 24,
               right: 24,
               child: const Text(
                 '扫描桌面端的配对二维码',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
+                  color: Color(0xFFF5F5F5),
+                  fontSize: 15.5,
                   fontWeight: FontWeight.w500,
                 ),
               ),
             ),
             Positioned(
-              top: top + size + 22,
+              top: top + boxSize + 24,
               left: 28,
               right: 28,
-              child: Text(
-                hint ?? '在桌面端「设置 → 远程访问」里生成二维码',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: hint == null ? Colors.white70 : Colors.amberAccent,
-                  fontSize: 13,
-                  height: 1.5,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.52),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.10),
+                    ),
+                  ),
+                  child: Text(
+                    widget.hint ?? '在桌面端「设置 → 远程访问」里生成二维码',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: widget.hint == null
+                          ? Colors.white70
+                          : const Color(0xFFFFB4B4),
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -223,6 +222,145 @@ class _ScannerOverlay extends StatelessWidget {
   }
 }
 
+class _CircleOverlayKey extends StatelessWidget {
+  const _CircleOverlayKey({
+    required this.icon,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: active ? Colors.white : Colors.black.withValues(alpha: 0.45),
+      shape: CircleBorder(
+        side: BorderSide(
+          color: active
+              ? Colors.transparent
+              : Colors.white.withValues(alpha: 0.14),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Icon(
+            icon,
+            size: 19,
+            color: active ? const Color(0xFF090909) : Colors.white,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WhiteReticlePainter extends CustomPainter {
+  const _WhiteReticlePainter({
+    required this.cutout,
+    required this.scanProgress,
+  });
+
+  final Rect cutout;
+  final double scanProgress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final full = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(cutout, const Radius.circular(24));
+
+    final maskPath = Path()
+      ..addRect(full)
+      ..addRRect(rrect)
+      ..fillType = PathFillType.evenOdd;
+    canvas.drawPath(maskPath, Paint()..color = const Color(0xAD090909));
+
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8
+        ..color = Colors.white.withValues(alpha: 0.18),
+    );
+
+    const arm = 28.0;
+    const r = 24.0;
+    final cornerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.6
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.white.withValues(alpha: 0.92);
+
+    final l = cutout.left;
+    final t = cutout.top;
+    final ri = cutout.right;
+    final b = cutout.bottom;
+
+    canvas.drawPath(
+      Path()
+        ..moveTo(l, t + arm)
+        ..lineTo(l, t + r)
+        ..arcToPoint(Offset(l + r, t), radius: const Radius.circular(r))
+        ..lineTo(l + arm, t),
+      cornerPaint,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(ri - arm, t)
+        ..lineTo(ri - r, t)
+        ..arcToPoint(Offset(ri, t + r), radius: const Radius.circular(r))
+        ..lineTo(ri, t + arm),
+      cornerPaint,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(l, b - arm)
+        ..lineTo(l, b - r)
+        ..arcToPoint(
+          Offset(l + r, b),
+          radius: const Radius.circular(r),
+          clockwise: false,
+        )
+        ..lineTo(l + arm, b),
+      cornerPaint,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(ri - arm, b)
+        ..lineTo(ri - r, b)
+        ..arcToPoint(
+          Offset(ri, b - r),
+          radius: const Radius.circular(r),
+          clockwise: false,
+        )
+        ..lineTo(ri, b - arm),
+      cornerPaint,
+    );
+
+    final scanY = t + 22 + (cutout.height - 44) * scanProgress;
+    final lineRect = Rect.fromLTWH(l + 18, scanY, cutout.width - 36, 1.5);
+    final linePaint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.white.withValues(alpha: 0),
+          Colors.white.withValues(alpha: 0.72),
+          Colors.white.withValues(alpha: 0),
+        ],
+      ).createShader(lineRect);
+    canvas.drawRect(lineRect, linePaint);
+  }
+
+  @override
+  bool shouldRepaint(_WhiteReticlePainter old) =>
+      old.cutout != cutout || old.scanProgress != scanProgress;
+}
+
 class _CameraError extends StatelessWidget {
   const _CameraError({required this.error});
 
@@ -231,7 +369,7 @@ class _CameraError extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ColoredBox(
-      color: Colors.black,
+      color: const Color(0xFF090909),
       child: SafeArea(
         child: Center(
           child: Padding(
@@ -242,13 +380,13 @@ class _CameraError extends StatelessWidget {
                 const Icon(
                   Icons.no_photography_outlined,
                   color: Colors.white70,
-                  size: 40,
+                  size: 36,
                 ),
                 const SizedBox(height: 14),
                 const Text(
                   '无法打开相机',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: Color(0xFFF5F5F5),
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
                   ),
@@ -266,7 +404,7 @@ class _CameraError extends StatelessWidget {
                   onPressed: () => Navigator.of(context).maybePop(),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
-                    side: const BorderSide(color: Colors.white30),
+                    side: const BorderSide(color: Colors.white24),
                   ),
                   child: const Text('返回'),
                 ),

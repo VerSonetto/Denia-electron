@@ -1,460 +1,408 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AskAnswer, AskQuestion, AskResolution } from '../types'
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { Clock } from '@phosphor-icons/react'
+import { ApiError } from '../api'
+import type { AskRequestView } from '../ask'
 import { t } from '../i18n'
+import { MarkdownText } from '../markdown/MarkdownText'
+import type { AskAnswer } from '../types'
+import { IconArrowLeft, IconArrowRight, IconCheck, IconChevronDown, IconPencil, IconToolAsk } from './icons'
+import './AskCard.css'
 
-/**
- * 模型提问卡片(denia `ask` 工具)。
- *
- * 交互形态:
- * - 一次只显示一道题:顶部题目导航(点序号直接跳题)、底部「上一题 / 下一题」;
- * - 单选选中、或点「跳过本题」后自动前进到下一题,一路答下去不必回点翻页;
- * - 每题仍可独立跳过,全部处理完(作答或跳过)才允许提交。
- *
- * 为什么分页:一组最多 8 道题,每题还带选项与自由填写,同屏平铺会把卡片撑得
- * 很长,"当前答到第几题"的焦点也散了。分页把单题放到视野中心,再用顶部导航
- * 保住全局感——"一共几题、答了几题、哪题跳过了"在导航条上一眼可见。
- *
- * 其余细节:推荐项用结构化字段高亮(而非 "(Recommended)" 标签后缀)、
- * 每题独立跳过、自由填写与选项同区并列、等待期显示剩余时间(超时可见)。
- */
-export interface AskCardProps {
-  requestId: string
-  questions: AskQuestion[]
-  timeoutMs: number
-  /** 请求发起的时刻(epoch ms);用于倒计时。 */
-  startedAt: number
-  /** 已结算时的结果;存在即渲染只读态。 */
-  resolution?: AskResolution
-  onSubmit: (answers: AskAnswer[]) => void
-  onCancel: () => void
+interface Draft {
+  selected: string[]
+  custom: string
+  customOpen: boolean
+  skipped: boolean
 }
 
-type Draft = { selected: string[]; custom: string; skipped: boolean }
+const emptyDraft = (): Draft => ({ selected: [], custom: '', customOpen: false, skipped: false })
+const handled = (draft: Draft) => draft.skipped || draft.selected.length > 0 || draft.custom.trim() !== ''
+const isMac = () => typeof navigator !== 'undefined' && /Mac|iPad|iPhone/.test(navigator.platform)
 
-function emptyDraft(): Draft {
-  return { selected: [], custom: '', skipped: false }
-}
-
-function draftAnswered(draft: Draft): boolean {
-  return draft.selected.length > 0 || draft.custom.trim() !== ''
-}
-
-/** 剩余时间文案:超过 1 分钟显示 mm:ss,否则显示秒。 */
 function remainingLabel(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000))
-  const minutes = Math.floor(total / 60)
-  const seconds = total % 60
-  return minutes > 0
-    ? `${minutes}:${String(seconds).padStart(2, '0')}`
-    : `${seconds}s`
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
-function outcomeLabel(outcome: AskResolution['outcome']): string {
-  switch (outcome) {
-    case 'answered':
-      return t('askResolvedAnswered')
-    case 'timed-out':
-      return t('askResolvedTimeout')
-    case 'cancelled':
-      return t('askResolvedCancelled')
-    default:
-      return t('askResolvedUnavailable')
-  }
+export interface AskCardHandle {
+  focus(): void
 }
 
-/** 只读态:问题与用户答案对照展示(结算后保留在 transcript 里)。 */
-function ResolvedCard({
-  questions,
-  resolution,
-}: {
-  questions: AskQuestion[]
-  resolution: AskResolution
-}) {
-  const byId = new Map((resolution.answers ?? []).map((answer) => [answer.id, answer]))
-  return (
-    <div className={`ask-card resolved ${resolution.outcome}`}>
-      <div className="ask-resolved-head">
-        <span className={`ask-outcome ${resolution.outcome}`}>{outcomeLabel(resolution.outcome)}</span>
-        {resolution.reason && <span className="ask-reason">{resolution.reason}</span>}
-      </div>
-      <ul className="ask-summary">
-        {questions.map((question) => {
-          const answer = byId.get(question.id)
-          const picked = answer?.selected ?? []
-          const custom = answer?.custom?.trim() ?? ''
-          return (
-            <li key={question.id}>
-              <span className="ask-summary-q">{question.question}</span>
-              <span className="ask-summary-a">
-                {answer?.skipped ? (
-                  <em>{t('askSkipped')}</em>
-                ) : picked.length === 0 && custom === '' ? (
-                  <em>{t('askUnanswered')}</em>
-                ) : (
-                  <>
-                    {picked.map((label) => (
-                      <span className="ask-chip" key={label}>{label}</span>
-                    ))}
-                    {custom !== '' && <span className="ask-chip custom">{custom}</span>}
-                  </>
-                )}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
-  )
+interface AskCardProps {
+  request: AskRequestView
+  pendingCount: number
+  onSettle: (answers: AskAnswer[], cancel: boolean) => Promise<unknown>
+  restoreFocus: () => void
 }
 
-/**
- * 单题编辑器:选项列 + 末尾的「自己填写」。
- *
- * 「自己填写」是选项列里的最后一项,与普通选项同权重同外观:点它就地展开输入框
- * (不跳页、不换菜单),展开后即成为本题的当前答案——单选会清掉其它选择,
- * 多选则与勾选项并存。有选项时也始终保留这一项:任何预设选项都不该是死路。
- */
-function QuestionBlock({
-  question,
-  index,
-  draft,
-  disabled,
-  onChange,
-  onAdvance,
-}: {
-  question: AskQuestion
-  index: number
-  draft: Draft
-  disabled: boolean
-  onChange: (next: Draft) => void
-  /** 本题处理完(单选选中 / 跳过)后的前进动作;分页模式下切到下一题。 */
-  onAdvance: () => void
-}) {
+type Submission = 'idle' | 'sending' | 'syncing' | 'error'
+
+/** An active request has exactly one editor, outside the scrolling transcript. */
+export const AskCard = forwardRef<AskCardHandle, AskCardProps>(function AskCard({
+  request: { questions, startedAt, timeoutMs }, pendingCount, onSettle, restoreFocus,
+}, ref) {
+  const id = useId()
+  const [expanded, setExpanded] = useState(() => !window.matchMedia?.('(pointer: coarse)').matches)
+  const [drafts, setDrafts] = useState(() => questions.map(emptyDraft))
+  const [current, setCurrent] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
+  const [confirming, setConfirming] = useState(false)
+  const [submission, setSubmission] = useState<Submission>('idle')
+  const submitLock = useRef(false)
+  const rootRef = useRef<HTMLElement>(null)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const customRef = useRef<HTMLTextAreaElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const keepRef = useRef<HTMLButtonElement>(null)
+  const focusQuestion = useRef(false)
+  const focusCustom = useRef(false)
+  const composing = useRef(false)
+
+  const total = questions.length
+  const question = questions[current]
+  const draft = drafts[current]
   const options = question.options ?? []
   const multi = question.multiSelect === true
-  const fieldRef = useRef<HTMLTextAreaElement | null>(null)
-  // 输入框只在这道题被点开时出现;有内容后保持展开,免得答案被藏起来。
-  const [editing, setEditing] = useState(draft.custom !== '')
+  const customVisible = options.length === 0 || draft.customOpen
+  const done = drafts.filter(handled).length
+  const ready = done === total
+  const nextPending = drafts.findIndex((item, index) => index > current && !handled(item))
+  const next = nextPending >= 0 ? nextPending : drafts.findIndex((item) => !handled(item))
+  const deadline = startedAt + timeoutMs
+  const remaining = deadline - now
+  const expired = remaining <= 0
+  const busy = submission === 'sending' || submission === 'syncing'
+  const disabled = expired || busy || confirming
+  const primaryDisabled = disabled || (!ready && !handled(draft))
+  const mac = isMac()
 
-  // 点开「自己填写」:立刻聚焦输入框,并且单选下清空其它选择(自定义即答案)。
-  const openCustom = () => {
-    setEditing(true)
-    onChange({
-      selected: multi ? draft.selected : [],
-      custom: draft.custom,
-      skipped: false,
-    })
-    requestAnimationFrame(() => fieldRef.current?.focus())
+  useEffect(() => {
+    if (expired || submission === 'syncing') return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [expired, submission])
+
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    return () => {
+      if (root?.contains(document.activeElement)) restoreFocus()
+    }
+  }, [restoreFocus])
+
+  useLayoutEffect(() => {
+    if (!expanded) return
+    if (focusQuestion.current) {
+      focusQuestion.current = false
+      bodyRef.current?.focus({ preventScroll: true })
+    }
+  }, [current, expanded])
+
+  useLayoutEffect(() => {
+    if (customVisible && focusCustom.current) {
+      focusCustom.current = false
+      customRef.current?.focus()
+    }
+  }, [customVisible])
+
+  useLayoutEffect(() => {
+    if (expanded && confirming) keepRef.current?.focus({ preventScroll: true })
+  }, [expanded, confirming])
+
+  useImperativeHandle(ref, () => ({
+    focus() {
+      if (expanded) {
+        if (confirming) keepRef.current?.focus({ preventScroll: true })
+        else bodyRef.current?.focus({ preventScroll: true })
+      } else {
+        focusQuestion.current = true
+        setExpanded(true)
+      }
+    },
+  }), [expanded, confirming])
+
+  const update = (fn: (previous: Draft) => Draft) => {
+    setDrafts((previous) => previous.map((item, index) => index === current ? fn(item) : item))
   }
 
-  const toggle = (label: string) => {
-    if (multi) {
-      const selected = draft.selected.includes(label)
-        ? draft.selected.filter((item) => item !== label)
-        : [...draft.selected, label]
-      onChange({ ...draft, selected, skipped: false })
+  const goTo = (index: number) => {
+    if (index < 0 || index >= total || index === current) return
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
+    composing.current = false
+    focusQuestion.current = true
+    setCurrent(index)
+  }
+
+  const collapse = () => {
+    composing.current = false
+    setConfirming(false)
+    setExpanded(false)
+    toggleRef.current?.focus({ preventScroll: true })
+  }
+
+  const choose = (label: string) => {
+    if (disabled) return
+    update((previous) => {
+      if (!multi) return { ...emptyDraft(), selected: [label] }
+      return {
+        ...previous, skipped: false,
+        selected: previous.selected.includes(label)
+          ? previous.selected.filter((item) => item !== label)
+          : [...previous.selected, label],
+      }
+    })
+  }
+
+  const toggleCustom = () => {
+    if (disabled) return
+    focusCustom.current = !draft.customOpen
+    update((previous) => ({
+      ...previous,
+      selected: multi ? previous.selected : [],
+      skipped: false,
+      customOpen: !previous.customOpen,
+    }))
+  }
+
+  const settle = async (cancel: boolean) => {
+    if (!cancel && (!ready || Date.now() >= deadline)) return
+    if (submitLock.current) return
+    submitLock.current = true
+    setConfirming(false)
+    setSubmission('sending')
+    if (rootRef.current?.contains(document.activeElement)) bodyRef.current?.focus({ preventScroll: true })
+    const answers = cancel ? [] : questions.map((item, index): AskAnswer => {
+      const response = drafts[index]
+      if (response.skipped) return { id: item.id, selected: [], skipped: true }
+      const custom = response.custom.trim()
+      return {
+        id: item.id,
+        selected: item.multiSelect === true || !custom ? response.selected : [],
+        ...(custom ? { custom } : {}),
+      }
+    })
+    try {
+      await onSettle(answers, cancel)
+      setSubmission('syncing')
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        setSubmission('syncing')
+      } else {
+        submitLock.current = false
+        setSubmission('error')
+      }
+    }
+  }
+
+  const primary = () => {
+    if (primaryDisabled) return
+    if (ready) void settle(false)
+    else goTo(next)
+  }
+
+  const keepAnswering = () => {
+    setConfirming(false)
+    bodyRef.current?.focus({ preventScroll: true })
+  }
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!expanded || event.defaultPrevented || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
+    const target = event.target as HTMLElement
+    const editing = target.matches('input, textarea, select') || target.isContentEditable
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+    const capture = () => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    if (plain && event.key === 'Escape') {
+      capture()
+      if (event.repeat) return
+      if (editing) {
+        const choice = bodyRef.current?.querySelector<HTMLButtonElement>('.ask-custom-toggle')
+        ;(choice ?? bodyRef.current)?.focus()
+      } else if (confirming) {
+        keepAnswering()
+      } else {
+        collapse()
+      }
       return
     }
-    // 单选:再点一次取消,方便改主意(自定义文本随之清空)。
-    const selected = draft.selected.includes(label) ? [] : [label]
-    onChange({ selected, custom: selected.length > 0 ? '' : draft.custom, skipped: false })
-    // 选中即视为答完本题:收起输入框(答案已经定了)并自动前进;取消选择不前进。
-    if (selected.length > 0) {
-      setEditing(false)
-      onAdvance()
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
+      capture()
+      if (!event.repeat) primary()
+      return
+    }
+    if (!plain || editing) return
+    if (event.key === 'Enter' && event.repeat && target instanceof HTMLButtonElement) {
+      capture()
+      return
+    }
+    if (confirming) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (total > 1) {
+        capture()
+        goTo(current + (event.key === 'ArrowLeft' ? -1 : 1))
+      }
+      return
+    }
+    if (disabled) return
+    const choices = bodyRef.current?.querySelectorAll<HTMLButtonElement>('.ask-choice')
+    if (!choices?.length) return
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      capture()
+      const index = Array.from(choices).indexOf(target as HTMLButtonElement)
+      const step = event.key === 'ArrowUp' ? -1 : 1
+      choices[(index < 0 ? (step === 1 ? 0 : choices.length - 1) : index + step + choices.length) % choices.length].focus()
+    } else if (/^[1-9]$/.test(event.key)) {
+      const choice = choices[Number(event.key) - 1]
+      if (!choice) return
+      capture()
+      if (!event.repeat) {
+        choice.focus()
+        choice.click()
+      }
     }
   }
 
-  const answered = draftAnswered(draft)
+  const mode = options.length === 0 ? t('askFreeText') : multi ? t('askMulti') : t('askSingle')
+  const stepStatus = draft.skipped ? t('askSkipped') : handled(draft) ? t('askAnswered') : t('askPending')
+  const timerLabel = submission === 'syncing' ? t('askSyncing')
+    : expired ? t('askExpired') : remainingLabel(remaining)
 
   return (
-    <div className={`ask-question${answered ? ' answered' : ''}${draft.skipped ? ' skipped' : ''}`}>
-      <div className="ask-question-head">
-        <span className="ask-index">{index + 1}</span>
-        <div className="ask-heading">
-          {question.header && <span className="ask-eyebrow">{question.header}</span>}
-          <span className="ask-question-text">{question.question}</span>
-          {multi && <span className="ask-tag">{t('askMulti')}</span>}
+    <section className="ask-dock" ref={rootRef} aria-label={t('askTitle')} onKeyDown={handleKeyDown}>
+      <button type="button" className="ask-dock-toggle" ref={toggleRef}
+        aria-expanded={expanded} aria-controls={`${id}-editor`} aria-keyshortcuts="Alt+A"
+        title={expanded ? t('askCollapse') : t('askExpand')}
+        onClick={() => expanded ? collapse() : setExpanded(true)}>
+        <span className="ask-dock-icon"><IconToolAsk size={18} /></span>
+        <span className="ask-dock-heading">
+          <strong>{t('askTitle')}</strong>
+          <span>{expanded
+            ? t('askProgress', { done, total }) + (pendingCount > 1 ? ` · ${t('askQueueCount', { count: pendingCount })}` : '')
+            : question.question}</span>
+        </span>
+        <span className={`ask-dock-timer${remaining < 30_000 && !busy ? ' urgent' : ''}`}
+          aria-label={expired || submission === 'syncing' ? timerLabel : t('askRemaining', { time: timerLabel })}>
+          <Clock size={14} aria-hidden="true" /> {timerLabel}
+        </span>
+        <kbd className="ask-key ask-entry-key" aria-hidden="true">{mac ? '⌥' : 'Alt'} A</kbd>
+        <IconChevronDown className="ask-dock-chevron" size={15} />
+      </button>
+      <div className="ask-editor" id={`${id}-editor`} hidden={!expanded}>
+        {total > 1 && (
+          <div className="ask-steps" role="group" aria-label={t('askNavLabel')}>
+            {drafts.map((item, index) => (
+              <button key={questions[index].id} type="button" className="ask-step"
+                data-state={item.skipped ? 'skipped' : handled(item) ? 'answered' : 'pending'}
+                aria-current={index === current ? 'step' : undefined}
+                aria-label={`${t('askNavJump', { index: index + 1 })}: ${item.skipped ? t('askSkipped') : handled(item) ? t('askAnswered') : t('askPending')}`}
+                title={questions[index].header || questions[index].question} disabled={confirming}
+                onClick={() => goTo(index)}>
+                {index + 1}
+                {item.skipped ? <span aria-hidden="true">–</span> : handled(item) ? <IconCheck size={12} /> : null}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="ask-editor-body" role="group" aria-labelledby={`${id}-question`} ref={bodyRef} tabIndex={-1}>
+          <div className="ask-question-meta">
+            {question.header && <span className="ask-question-header">{question.header}</span>}
+            <span className="ask-mode">{mode}</span>
+            {draft.skipped && <span className="ask-mode">{stepStatus}</span>}
+          </div>
+          <h3 className="ask-question-title" id={`${id}-question`}>{question.question}</h3>
+          {question.detail && (
+            <div className="ask-question-detail markdown-body">
+              <MarkdownText text={question.detail} labels={{ code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes') }} />
+            </div>
+          )}
+          {options.length > 0 && (
+            <div className="ask-choices" role="group" aria-label={mode}>
+              {options.map((option, index) => {
+                const selected = draft.selected.includes(option.label)
+                return (
+                  <button key={option.label} type="button" className="ask-choice" data-multi={multi || undefined}
+                    aria-pressed={selected} disabled={disabled}
+                    onClick={() => choose(option.label)}>
+                    <span className="ask-choice-mark" aria-hidden="true">{selected && <IconCheck size={12} />}</span>
+                    <span className="ask-choice-copy">
+                      <span className="ask-choice-title">{option.label}
+                        {option.recommended && <span className="ask-recommended">{t('askRecommended')}</span>}
+                      </span>
+                      {option.description && <span className="ask-choice-description">{option.description}</span>}
+                    </span>
+                    {index < 9 && <kbd className="ask-key ask-choice-key" aria-hidden="true">{index + 1}</kbd>}
+                  </button>
+                )
+              })}
+              <button type="button" className="ask-choice ask-custom-toggle" aria-expanded={draft.customOpen}
+                aria-controls={`${id}-custom`} data-filled={draft.custom.trim() !== '' || undefined}
+                disabled={disabled} onClick={toggleCustom}>
+                <span className="ask-choice-mark" aria-hidden="true"><IconPencil size={13} /></span>
+                <span className="ask-choice-copy">
+                  <span className="ask-choice-title">{t('askCustomOption')}</span>
+                  {!draft.customOpen && draft.custom.trim() && <span className="ask-choice-description ask-custom-preview">{draft.custom}</span>}
+                </span>
+                {options.length < 9 && <kbd className="ask-key ask-choice-key" aria-hidden="true">{options.length + 1}</kbd>}
+              </button>
+            </div>
+          )}
+          <textarea id={`${id}-custom`} className="ask-custom-input" ref={customRef} hidden={!customVisible}
+            rows={2} aria-label={t('askCustomOption')} placeholder={t('askCustomPlaceholder')}
+            disabled={disabled} value={draft.custom}
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={() => { composing.current = false }}
+            onBlur={() => { composing.current = false }}
+            onChange={(event) => {
+              const custom = event.target.value
+              update((previous) => ({ ...previous, selected: multi ? previous.selected : [], custom, skipped: false }))
+            }} />
         </div>
-      </div>
-      {question.detail && <p className="ask-detail">{question.detail}</p>}
-      <div className="ask-options" role={multi ? 'group' : 'radiogroup'}>
-        {options.map((option) => {
-          const selected = draft.selected.includes(option.label)
-          return (
-            <button
-              type="button"
-              key={option.label}
-              className={`ask-option${selected ? ' selected' : ''}${option.recommended ? ' recommended' : ''}`}
-              role={multi ? 'checkbox' : 'radio'}
-              aria-checked={selected}
-              disabled={disabled}
-              onClick={() => toggle(option.label)}
-            >
-              <span className={`ask-mark ${multi ? 'box' : 'dot'}`} aria-hidden="true" />
-              <span className="ask-option-copy">
-                <span className="ask-option-label">
-                  {option.label}
-                  {option.recommended && <span className="ask-badge">{t('askRecommended')}</span>}
-                </span>
-                {option.description && (
-                  <span className="ask-option-desc">{option.description}</span>
-                )}
-              </span>
-            </button>
-          )
-        })}
-        {/* 「自己填写」是选项列的最后一项,且不可关闭:任何预设选项都不该是死路。 */}
-        <div className={`ask-custom${editing ? ' open' : ''}${draft.custom.trim() !== '' ? ' filled' : ''}`}>
-          <button
-            type="button"
-            className="ask-option ask-custom-toggle"
-            role={multi ? 'checkbox' : 'radio'}
-            aria-checked={draft.custom.trim() !== ''}
-            aria-expanded={editing}
-            disabled={disabled}
-            onClick={() => (editing ? fieldRef.current?.focus() : openCustom())}
-          >
-            <span className={`ask-mark ${multi ? 'box' : 'dot'}`} aria-hidden="true" />
-            <span className="ask-option-copy">
-              <span className="ask-option-label">
-                {draft.custom.trim() !== '' ? draft.custom : t('askCustomOption')}
-              </span>
-              {draft.custom.trim() === '' && (
-                <span className="ask-option-desc">
-                  {options.length > 0 ? t('askCustomHint') : t('askCustomOnly')}
-                </span>
+        <div className="ask-editor-footer">
+          {confirming ? (
+            <div className="ask-confirm-strip" role="group" aria-label={t('askCancelConfirm')}>
+              <span>{t('askCancelConfirm')}</span>
+              <div className="ask-footer-actions">
+                <button type="button" className="ask-action" ref={keepRef} onClick={keepAnswering}>{t('askKeep')}</button>
+                <button type="button" className="ask-action danger" onClick={() => void settle(true)}>{t('askCancel')}</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {submission === 'error' && <div className="ask-send-error" role="alert">{t('askSendError')}</div>}
+              <div className="ask-footer-row">
+                <div className="ask-footer-actions">
+                  <button type="button" className="ask-action ask-dismiss" ref={cancelRef} disabled={busy}
+                    onClick={() => setConfirming(true)}>{t('askCancel')}</button>
+                  <button type="button" className="ask-action" disabled={disabled}
+                    onClick={() => update((previous) => ({ ...emptyDraft(), skipped: !previous.skipped }))}>
+                    {draft.skipped ? t('askUnskip') : t('askSkip')}
+                  </button>
+                </div>
+                <div className="ask-footer-actions ask-footer-forward">
+                  {total > 1 && <button type="button" className="ask-action ask-back" disabled={current === 0}
+                    aria-label={t('askPrev')} title={t('askPrev')} onClick={() => goTo(current - 1)}><IconArrowLeft size={15} /></button>}
+                  <button type="button" className="ask-action primary" disabled={primaryDisabled}
+                    aria-keyshortcuts="Control+Enter Meta+Enter" onClick={primary}>
+                    {submission === 'sending' ? t('askSending') : submission === 'syncing' ? t('askSyncing')
+                      : ready || total === 1 ? t('askSubmit') : t('askNext')}
+                    {!busy && <kbd className="ask-key" aria-hidden="true">{mac ? '⌘' : 'Ctrl'} ↵</kbd>}
+                    {!busy && !ready && total > 1 && <IconArrowRight size={14} />}
+                  </button>
+                </div>
+              </div>
+              {!busy && !expired && (
+                <div className="ask-key-guide" aria-hidden="true">
+                  {options.length > 0 && <span><kbd>↑ ↓</kbd> {t('askKeysBrowse')}</span>}
+                  {total > 1 && <span><kbd>← →</kbd> {t('askKeysPage')}</span>}
+                  <span><kbd>Esc</kbd> {t('askCollapse')}</span>
+                </div>
               )}
-            </span>
-          </button>
-          {editing && (
-            <textarea
-              ref={fieldRef}
-              rows={1}
-              value={draft.custom}
-              disabled={disabled}
-              placeholder={options.length > 0 ? t('askCustomHint') : t('askCustomOnly')}
-              onChange={(event) => {
-                const custom = event.target.value
-                onChange({
-                  // 单选填自定义即替换选择;多选保留已勾选项。
-                  selected: multi ? draft.selected : [],
-                  custom,
-                  skipped: false,
-                })
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  fieldRef.current?.blur()
-                  // 单选:自定义即答案,回车视为答完并前进。
-                  if (!multi && draft.custom.trim() !== '') onAdvance()
-                }
-              }}
-            />
+            </>
           )}
         </div>
       </div>
-      <div className="ask-question-foot">
-        <button
-          type="button"
-          className="ask-skip"
-          disabled={disabled}
-          onClick={() => {
-            const skipped = !draft.skipped
-            onChange({ ...emptyDraft(), skipped })
-            // 跳过也算处理完本题,同样自动前进;取消跳过则留在原地。
-            if (skipped) onAdvance()
-          }}
-        >
-          {draft.skipped ? t('askUnskip') : t('askSkip')}
-        </button>
-        <span className="ask-state">
-          {draft.skipped
-            ? t('askSkipped')
-            : answered
-              ? t('askAnswered')
-              : t('askPending')}
-        </span>
-      </div>
-    </div>
+    </section>
   )
-}
-
-/** 模型提问卡片:分页作答,全部处理完后一次提交。 */
-export function AskCard({
-  questions,
-  timeoutMs,
-  startedAt,
-  resolution,
-  onSubmit,
-  onCancel,
-}: AskCardProps) {
-  const [drafts, setDrafts] = useState<Draft[]>(() => questions.map(emptyDraft))
-  const [page, setPage] = useState(0)
-  const [now, setNow] = useState(() => Date.now())
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  // 只有用户主动切题(点序号/翻页/作答后自动前进)才把焦点交给题目区;
-  // 首次渲染不算——卡片是随消息流出现的,抢焦点会把页面拽到卡片上。
-  // 用「意图标记」而不是「是否挂载过」:StrictMode 会双跑 effect,
-  // 后者在开发模式下会把首帧误判成切题。
-  const focusPending = useRef(false)
-
-  const total = questions.length
-  // 页码夹在题目范围内:题目集合不会中途变短,这里只是兜底。
-  const current = Math.max(0, Math.min(page, total - 1))
-
-  // 倒计时:等待期每 500ms 刷新剩余时间(超时后服务端会结算,卡片转只读)。
-  useEffect(() => {
-    if (resolution) return
-    const timer = window.setInterval(() => setNow(Date.now()), 500)
-    return () => window.clearInterval(timer)
-  }, [resolution])
-
-  // 切题:题目区滚回顶部;若这次切换由用户操作触发,再把焦点交给题目区——
-  // 键盘作答自动前进后焦点不会掉到 body 上,可以接着按 Tab 选下一题的选项。
-  useEffect(() => {
-    const element = bodyRef.current
-    if (!element) return
-    element.scrollTop = 0
-    if (!focusPending.current) return
-    focusPending.current = false
-    element.focus({ preventScroll: true })
-  }, [current])
-
-  const remaining = timeoutMs - (now - startedAt)
-  const expired = remaining <= 0
-  const done = useMemo(
-    () => drafts.filter((draft) => draftAnswered(draft) || draft.skipped).length,
-    [drafts],
-  )
-  const ready = done === total
-
-  if (resolution) {
-    return <ResolvedCard questions={questions} resolution={resolution} />
-  }
-  // 后端保证至少一题;空数组直接不渲染,避免下面的索引越界。
-  if (total === 0) return null
-
-  const update = (index: number, next: Draft) => {
-    setDrafts((list) => list.map((draft, i) => (i === index ? next : draft)))
-  }
-
-  /** 切到指定题(点导航序号 / 翻页按钮 / 作答后自动前进)。
-   *  停在原地时不置焦点标记,免得留给下一次切换去抢焦点。 */
-  const goTo = (index: number) => {
-    const target = Math.max(0, Math.min(index, total - 1))
-    if (target === current) return
-    focusPending.current = true
-    setPage(target)
-  }
-
-  /** 处理完本题后前进;最后一题停在原地,由用户点提交。 */
-  const advance = () => goTo(current + 1)
-
-  const submit = () => {
-    if (!ready || expired) return
-    const answers: AskAnswer[] = questions.map((question, index) => {
-      const draft = drafts[index]
-      const custom = draft.custom.trim()
-      if (draft.skipped) {
-        return { id: question.id, selected: [], skipped: true }
-      }
-      return {
-        id: question.id,
-        // 单选填了自定义时以自定义为准(与后端渲染一致)。
-        selected: question.multiSelect === true ? draft.selected : custom === '' ? draft.selected : [],
-        ...(custom === '' ? {} : { custom }),
-      }
-    })
-    onSubmit(answers)
-  }
-
-  return (
-    <div className="ask-card" role="group" aria-label={t('askTitle')}>
-      {/* 页眉只留三件必读信息:还有几题、要等多久、能不能退出。
-          进度不再用文字重复一遍——导航点本身就是进度。 */}
-      <div className="ask-head">
-        <span className="ask-title">{t('askTitle')}</span>
-        <span className="ask-progress" title={t('askProgressHint')}>
-          {total > 1 ? t('askProgress', { done, total }) : t('askTitleHint')}
-        </span>
-        <span className={`ask-timer${remaining < 30_000 ? ' urgent' : ''}`}>
-          {expired ? t('askExpired') : t('askRemaining', { time: remainingLabel(remaining) })}
-        </span>
-        <button type="button" className="ask-cancel" onClick={onCancel} title={t('askCancelHint')}>
-          {t('askCancel')}
-        </button>
-      </div>
-      {/* 题目导航:分页后仍要一眼看见"共几题、答到哪、哪题跳过了"。
-          单题时没有可跳的目标,整条隐藏。 */}
-      {total > 1 && (
-        <div className="ask-nav" role="group" aria-label={t('askNavLabel')}>
-          {questions.map((question, index) => {
-            const draft = drafts[index]
-            const state = draft.skipped ? ' skipped' : draftAnswered(draft) ? ' answered' : ''
-            return (
-              <button
-                key={question.id}
-                type="button"
-                className={`ask-nav-item${state}${index === current ? ' current' : ''}`}
-                aria-current={index === current ? 'step' : undefined}
-                aria-label={t('askNavJump', { index: index + 1 })}
-                title={question.header ?? question.question}
-                onClick={() => goTo(index)}
-              >
-                {index + 1}
-              </button>
-            )
-          })}
-        </div>
-      )}
-      {/* tabIndex=-1:仅供程序化聚焦(切题后接管焦点),不进 Tab 序列。 */}
-      <div className="ask-body" ref={bodyRef} tabIndex={-1}>
-        <QuestionBlock
-          key={questions[current].id}
-          question={questions[current]}
-          index={current}
-          draft={drafts[current]}
-          disabled={expired}
-          onChange={(next) => update(current, next)}
-          onAdvance={advance}
-        />
-      </div>
-      {/* 翻页与提交同处一条底栏:多选题不会自动前进,「下一题」必须够得着;
-          但页码文字已经由导航点表达,这里只留两个方向键。 */}
-      <div className="ask-foot">
-        {total > 1 && (
-          <div className="ask-pager">
-            <button
-              type="button"
-              aria-label={t('askPrev')}
-              title={t('askPrev')}
-              disabled={current === 0}
-              onClick={() => goTo(current - 1)}
-            >
-              {t('askPrev')}
-            </button>
-            <button
-              type="button"
-              aria-label={t('askNext')}
-              title={t('askNext')}
-              disabled={current === total - 1}
-              onClick={() => goTo(current + 1)}
-            >
-              {t('askNext')}
-            </button>
-          </div>
-        )}
-        <button
-          type="button"
-          className="ask-submit"
-          disabled={!ready || expired}
-          onClick={submit}
-        >
-          {ready ? t('askSubmit') : t('askSubmitPending', { count: total - done })}
-        </button>
-      </div>
-    </div>
-  )
-}
+})

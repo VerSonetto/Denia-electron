@@ -13,6 +13,7 @@ import { useMessageQueue, type PostMessageFn } from '../features/conversation/us
 import { peekQueueDefaultAction } from '../features/conversation/queueDefaults';
 import { useSessionGoal } from '../features/conversation/useSessionGoal';
 import { useSessionModelSelection } from '../features/conversation/useSessionModelSelection';
+import { useSessionAsks } from '../features/conversation/useSessionAsks';
 import { useSessionRuntime } from '../features/conversation/useSessionRuntime';
 import { useSessionRewind } from '../features/conversation/useSessionRewind';
 import { useSessionTranscriptStats } from '../features/conversation/useSessionTranscriptStats';
@@ -23,7 +24,7 @@ import { flushSync } from 'react-dom'
 
 import { addSessionLocal, ensureSession, getActiveProject, markStarted, notify, refreshList, markCompacting, setActiveId, setRunningStatus, useCatalogTick, useCompactingFor, useRunningFor, useProjects, useSessions } from '../appStore';
 import { t } from '../i18n';
-import { ensureFollowing } from '../sessionStreams';
+import { ensureFollowing, invalidateSession } from '../sessionStreams';
 import { subagentModelLabel, subagentSnapshotFacts, subagentSnapshotText } from '../sessionDisplay';
 import type { TranscriptNode } from '../fold';
 import type { TrajectoryQuote } from '../trajectory';
@@ -40,6 +41,7 @@ import { buildSessionContextQuote, validateContextQuotes } from '../features/con
 import { PlanReviewPanel } from '../components/PlanReviewPanel';
 import { PlanPreviewPanel } from '../components/PlanPreviewPanel';
 import { ApprovalDialog } from '../components/ApprovalDialog';
+import { AskCard, type AskCardHandle } from '../components/AskCard';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconArrowDown, IconPanelOpen } from '../components/icons';
 import { useFollow } from '../streaming/useFollow';
@@ -299,10 +301,13 @@ export default function SessionsPage({
     }
   }, [running, sending])
 
+  const pendingAsks = useSessionAsks(activeId)
+  const activeAsk = pendingAsks[0]
+  const askRef = useRef<AskCardHandle>(null)
   const hasHistory = Boolean(activeSession?.excerpt)
   const showTranscript = Boolean(
     activeId &&
-      (hasStarted ||
+      (activeAsk || hasStarted ||
         sending ||
         hasHistory ||
         pendingMessages.length > 0 ||
@@ -478,8 +483,8 @@ export default function SessionsPage({
   // 避免打开长会话就把完整历史加载进服务端 live cache。压缩期间保持 follow
   // 才能收到收尾的 compaction-summary 事件。
   useEffect(() => {
-    if (activeId && (running || compactingAt !== null)) ensureFollowing(activeId)
-  }, [activeId, running, compactingAt])
+    if (activeId && (running || activeAsk || compactingAt !== null)) ensureFollowing(activeId)
+  }, [activeId, running, activeAsk, compactingAt])
 
   useEffect(() => {
     syncPromptHeight()
@@ -645,25 +650,17 @@ export default function SessionsPage({
     void postMessageRef.current('继续', { clearInput: false })
   }, [])
 
-  const handleAskAnswer = useCallback(
-    (requestId: string, answers: AskAnswer[]) => {
-      if (!activeId) return
-      api
-        .answerAsk(activeId, requestId, answers)
-        .catch((error) => notify('err', error instanceof Error ? error.message : String(error)))
-    },
-    [activeId, notify],
-  )
-
-  const handleAskCancel = useCallback(
-    (requestId: string) => {
-      if (!activeId) return
-      api
-        .cancelAsk(activeId, requestId)
-        .catch((error) => notify('err', error instanceof Error ? error.message : String(error)))
-    },
-    [activeId, notify],
-  )
+  const handleAskSettle = async (answers: AskAnswer[], cancel: boolean) => {
+    if (!activeId || !activeAsk) return
+    try {
+      if (cancel) await api.cancelAsk(activeId, activeAsk.requestId)
+      else await api.answerAsk(activeId, activeAsk.requestId, answers)
+    } catch (error) {
+      if (error instanceof api.ApiError && error.status === 404) invalidateSession(activeId)
+      throw error
+    }
+  }
+  const restoreAskFocus = useCallback(() => promptRef.current?.focus({ preventScroll: true }), [])
 
   const handleGoalTouch = useCallback(() => {
     if (activeId) refreshGoal(activeId)
@@ -996,6 +993,28 @@ export default function SessionsPage({
     }
   }
 
+  const askShortcutAvailable = Boolean(activeAsk && view === 'chat' && !approvalReq && !fullAccessConfirm && !rewindReq && !planReview)
+  useEffect(() => {
+    if (!askShortcutAvailable) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || composingRef.current) return
+      // Option+A produces a character on macOS; use the physical key for the chord.
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== 'KeyA') return
+      const layout = layoutRef.current
+      const ask = askRef.current
+      const target = event.target
+      if (!layout || !ask || !(target instanceof HTMLElement) || document.querySelector('[aria-modal="true"]')) return
+      if (target === document.body || target === document.documentElement) {
+        if (layout.closest('.split-pane[data-focus="false"]')) return
+      } else if (!layout.contains(target) || target.matches('input, textarea, select') || target.closest('[role="dialog"], [role="menu"]')) {
+        return
+      }
+      event.preventDefault()
+      ask.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [askShortcutAvailable])
   const onPromptKeyDown = usePromptKeyboard({
     mentionOpen,
     composingRef,
@@ -1236,8 +1255,6 @@ export default function SessionsPage({
                   onFork={handleForkClick}
                   onQuote={handleQuote}
                   onLoopContinue={handleLoopContinue}
-                  onAskAnswer={handleAskAnswer}
-                  onAskCancel={handleAskCancel}
                 />
               </ErrorBoundary>
             ) : (
@@ -1273,6 +1290,10 @@ export default function SessionsPage({
               )}
               {planReview && !planPreviewInPane && (
                 <PlanPreviewPanel title={planReview.title} planText={planReview.planText} />
+              )}
+              {activeAsk && (
+                <AskCard key={`${activeId}:${activeAsk.requestId}`} ref={askRef} request={activeAsk}
+                  pendingCount={pendingAsks.length} onSettle={handleAskSettle} restoreFocus={restoreAskFocus} />
               )}
               {planReview ? (
                 <PlanReviewPanel

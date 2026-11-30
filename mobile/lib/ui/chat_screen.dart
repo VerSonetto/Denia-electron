@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/errors.dart';
+import '../models/ask.dart';
 import '../models/session.dart';
 import '../models/transcript.dart';
 import '../state/app_controller.dart';
@@ -11,15 +12,18 @@ import '../state/chat_controller.dart';
 import '../theme.dart';
 import 'stream_follow.dart';
 import 'widgets/approval_card.dart';
-import 'widgets/composer.dart';
-import 'widgets/context_ring.dart';
-import 'widgets/model_picker.dart';
+import 'widgets/ask_entry.dart';
+import 'widgets/ask_sheet.dart';
 import 'widgets/chat_empty_state.dart';
 import 'widgets/chat_header_bar.dart';
+import 'widgets/composer.dart';
+import 'widgets/context_ring.dart';
+import 'widgets/denia_logo.dart';
+import 'widgets/model_picker.dart';
 import 'widgets/tool_card.dart';
 import 'widgets/tool_group.dart';
-import 'widgets/turn_process.dart';
 import 'widgets/transcript_items.dart';
+import 'widgets/turn_process.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key, required this.app, required this.summary});
@@ -45,6 +49,8 @@ class _ChatScreenState extends State<ChatScreen>
   Timer? _graceTimer;
   bool _graceElapsed = false;
   bool _approvalBusy = false;
+  bool _askSheetOpen = false;
+  final Map<String, AskDraft> _askDrafts = {};
   bool _creatingSession = false;
   bool _rewindBusy = false;
   int? _rewindMessageSeq;
@@ -91,20 +97,14 @@ class _ChatScreenState extends State<ChatScreen>
     super.dispose();
   }
 
-  /// Follow ownership lives in the engine; this only mirrors it into the shell
-  /// so the jump-to-latest key appears exactly when following stopped.
   void _onStickChanged(bool stick) {
     if (!mounted || stick == _atBottom) return;
     setState(() => _atBottom = stick);
   }
 
-  /// New events arrived: rebuild, then wake the spring.
-  ///
-  /// Nothing here writes the scroll offset. A chunk grows the content and the
-  /// spring decides, over the next few frames, where the viewport ends up —
-  /// that is the whole reason the transcript no longer jumps on every token.
   void _onChatChanged() {
     if (!mounted) return;
+    _askDrafts.removeWhere((id, _) => !_chat.isAskPending(id));
     setState(() {});
     _follower.setActive(_chat.running);
     _follower.follow();
@@ -115,9 +115,26 @@ class _ChatScreenState extends State<ChatScreen>
     setState(() => _atBottom = true);
   }
 
+  void _scrollToTurnRatio(double ratio) {
+    if (!_scroll.hasClients) return;
+    HapticFeedback.selectionClick();
+    if (ratio >= 0.99) {
+      _scrollToLatest();
+      return;
+    }
+    _follower.release();
+    final target = (_scroll.position.maxScrollExtent * ratio).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
+    _scroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   void _loadOlder() {
-    // The reader explicitly moved to the top; do not follow the new content
-    // back to the bottom.
     _follower.release();
     _chat.loadOlder();
   }
@@ -276,88 +293,101 @@ class _ChatScreenState extends State<ChatScreen>
       animation: _chat,
       builder: (context, _) {
         final connected = widget.app.online && _chat.loaded;
+        final pendingAsks = _chat.pendingAsks.toList(growable: false);
         final linked = widget.app.online && _chat.connected;
+        final isEmptyHero =
+            !_chat.loading && _chat.items.isEmpty && _chat.error == null;
         final hasContent =
             _chat.items.isNotEmpty ||
             (widget.summary.excerpt?.trim().isNotEmpty ?? false) ||
             (widget.summary.title?.trim().isNotEmpty ?? false) ||
             widget.summary.lastSelection != null;
-        final systemUi = context.deniaSystemUi.copyWith(
-          systemNavigationBarColor: context.deniaBg,
-        );
         return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: systemUi,
+          value: context.deniaSystemUi,
           child: Scaffold(
-            backgroundColor: context.deniaBg,
-            body: SafeArea(
-              bottom: false,
-              child: Column(
-                children: [
-                  ChatHeaderBar(
-                    title: _chat.title,
-                    status: _headerStatus(linked),
-                    running: _chat.running,
-                    connected: linked,
-                    hasContent: hasContent,
-                    creating: _creatingSession,
-                    modelLabel: _modelLabel() ?? '选择模型',
-                    onBack: () => Navigator.of(context).maybePop(),
-                    onNewSession: _createNewSession,
-                    onModelTap: _pickModel,
-                  ),
-                  if (_chat.error != null && _chat.items.isNotEmpty)
-                    _ChatBanner(
-                      text: _chat.error!,
-                      actionLabel: '重试',
-                      onAction: _chat.retry,
-                      onClose: _chat.clearError,
-                      danger: true,
-                    )
-                  else if (_graceElapsed && _chat.loaded && !_chat.connected)
-                    _ChatBanner(
-                      text: '实时连接中断，正在自动重连…',
-                      actionLabel: '立即重试',
-                      onAction: _reconnect,
+            backgroundColor: Colors.transparent,
+            body: DeniaBackdrop(
+              heroGlow: isEmptyHero,
+              child: SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    ChatHeaderBar(
+                      title: _chat.title,
+                      status: _headerStatus(linked),
+                      running: _chat.running,
+                      connected: linked,
+                      hasContent: hasContent,
+                      creating: _creatingSession,
+                      modelLabel: _modelLabel() ?? '选择模型',
+                      permissionLabel: _chat.permission.label,
+                      onPermissionTap: _pickPermission,
+                      onBack: () => Navigator.of(context).maybePop(),
+                      onNewSession: _createNewSession,
+                      onModelTap: _pickModel,
                     ),
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: _buildTranscript(context)),
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_chat.pendingApproval != null)
-                                ApprovalCard(
-                                  approval: _chat.pendingApproval!,
-                                  busy: _approvalBusy,
-                                  onDecide: _decideApproval,
+                    if (_chat.error != null && _chat.items.isNotEmpty)
+                      _ChatBanner(
+                        text: _chat.error!,
+                        actionLabel: '重试',
+                        onAction: _chat.retry,
+                        onClose: _chat.clearError,
+                        danger: true,
+                      )
+                    else if (_graceElapsed && _chat.loaded && !_chat.connected)
+                      _ChatBanner(
+                        text: '实时流连接中断，正在后台重连…',
+                        actionLabel: '立即重连',
+                        onAction: _reconnect,
+                      ),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          Positioned.fill(child: _buildTranscript(context)),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (_chat.pendingApproval != null)
+                                  ApprovalCard(
+                                    approval: _chat.pendingApproval!,
+                                    busy: _approvalBusy,
+                                    onDecide: _decideApproval,
+                                  ),
+                                if (pendingAsks.isNotEmpty)
+                                  AskEntry(
+                                    request: pendingAsks.first,
+                                    pendingCount: pendingAsks.length,
+                                    onTap: () => _openAsk(pendingAsks.first),
+                                  ),
+                                Composer(
+                                  controller: _input,
+                                  focusNode: _focus,
+                                  running: _chat.running,
+                                  sending: _chat.sending,
+                                  cancelling: _chat.cancelling,
+                                  connected: connected,
+                                  modelLabel: _modelLabel(),
+                                  reasoningEffort:
+                                      _chat.selection?.reasoningEffort,
+                                  onSend: _send,
+                                  onStop: _stop,
+                                  onAddTap: _composerActions,
+                                  onModelTap: _pickModel,
+                                  contextUsage: _chat.contextUsage,
+                                  onContextTap: _openContext,
                                 ),
-                              Composer(
-                                controller: _input,
-                                focusNode: _focus,
-                                running: _chat.running,
-                                sending: _chat.sending,
-                                cancelling: _chat.cancelling,
-                                connected: connected,
-                                modelLabel: _modelLabel(),
-                                onSend: _send,
-                                onStop: _stop,
-                                onAddTap: _composerActions,
-                                onModelTap: _pickModel,
-                                contextUsage: _chat.contextUsage,
-                                onContextTap: _openContext,
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -371,30 +401,37 @@ class _ChatScreenState extends State<ChatScreen>
       if (_chat.location.isNotEmpty && _chat.location != 'default')
         _chat.location,
       if (_chat.running)
-        '运行中'
+        '思考与执行中'
       else if (linked)
-        widget.app.usingRelay ? '私有中继' : '已连接'
+        widget.app.usingRelay ? '中继已连接' : '已连接'
       else if (!_chat.loaded)
-        '连接中'
+        '同步中'
       else
         '重连中',
-      _chat.permission.label,
     ].join(' · ');
   }
 
   double _composerDockInset(BuildContext context) {
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
-    return (_chat.pendingApproval == null ? 148.0 : 368.0) + safeBottom;
+    return (_chat.pendingApproval == null ? 146.0 : 372.0) +
+        (_chat.pendingAsks.isEmpty ? 0.0 : AskEntry.dockExtentOf(context)) +
+        safeBottom;
   }
 
   Widget _buildTranscript(BuildContext context) {
     final items = _chat.items;
     if (_chat.loading && items.isEmpty) {
-      return const Center(
-        child: SizedBox(
-          width: 22,
-          height: 22,
-          child: CircularProgressIndicator(strokeWidth: 2),
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const DeniaInkMark(size: 28),
+            const SizedBox(height: 14),
+            Text(
+              '正在加载对话…',
+              style: TextStyle(fontSize: 13, color: context.deniaMuted),
+            ),
+          ],
         ),
       );
     }
@@ -405,6 +442,14 @@ class _ChatScreenState extends State<ChatScreen>
       return ChatEmptyState(onSuggestion: _fillSuggestion);
     }
     final rows = _displayRows(items);
+    final turnIndices = <int>[];
+    for (var i = 0; i < rows.length; i += 1) {
+      final row = rows[i];
+      if (row is _ItemDisplayRow && row.item is UserMessageItem) {
+        turnIndices.add(i);
+      }
+    }
+
     return Stack(
       children: [
         ListView.builder(
@@ -413,9 +458,9 @@ class _ChatScreenState extends State<ChatScreen>
           scrollCacheExtent: const ScrollCacheExtent.pixels(800),
           padding: EdgeInsets.fromLTRB(
             16,
-            14,
             16,
-            _composerDockInset(context) + 18,
+            turnIndices.length >= 2 ? 22 : 16,
+            _composerDockInset(context) + 20,
           ),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           itemCount: rows.length + (_chat.hasMoreBefore ? 1 : 0),
@@ -434,9 +479,23 @@ class _ChatScreenState extends State<ChatScreen>
             );
           },
         ),
+        if (turnIndices.length >= 2)
+          Positioned(
+            right: 2,
+            top: 24,
+            bottom: _composerDockInset(context) + 52,
+            child: Center(
+              child: _TurnAxisRail(
+                turnIndices: turnIndices,
+                totalRows: rows.length,
+                atBottom: _atBottom,
+                onSelectRatio: _scrollToTurnRatio,
+              ),
+            ),
+          ),
         Positioned(
           right: 14,
-          bottom: _composerDockInset(context) + 6,
+          bottom: _composerDockInset(context) + 8,
           child: AnimatedOpacity(
             opacity: _atBottom ? 0 : 1,
             duration: const Duration(milliseconds: 160),
@@ -499,62 +558,66 @@ class _ChatScreenState extends State<ChatScreen>
               (item.kind == NoticeKind.error ||
                   item.kind == NoticeKind.warning)),
     );
-    // A live turn, an interrupted answer, or a failure notice means nothing in
-    // this segment is a finished answer: no row earns the copy key.
     if (active || problem) return _contentRows(segment);
 
     AssistantItem? answer;
     for (final item in segment) {
       if (item is AssistantItem && _assistantHasText(item)) answer = item;
     }
-    // The answer is not the tail of the segment, so it is an intermediate step.
     if (answer == null || !identical(segment.last, answer)) {
       return _contentRows(segment);
     }
     final answerIndex = segment.indexOf(answer);
-    final process = segment.sublist(0, answerIndex);
+    final rows = <_DisplayRow>[];
+    var start = 0;
+    // Keep user decisions between the work blocks they separated.
+    for (var index = 0; index < answerIndex; index++) {
+      final item = segment[index];
+      if (item is ToolItem && item.ask != null) {
+        rows.addAll(
+          _finishedProcessRows(segment.sublist(start, index), answer.turn),
+        );
+        rows.add(_ItemDisplayRow(item));
+        start = index + 1;
+      }
+    }
+    rows.addAll(
+      _finishedProcessRows(segment.sublist(start, answerIndex), answer.turn),
+    );
+    rows.add(_ItemDisplayRow(answer, actions: true));
+    return rows;
+  }
+
+  List<_DisplayRow> _finishedProcessRows(List<TranscriptItem> process, int turn) {
     final tools = process.whereType<ToolItem>().length;
     final messages = process
         .whereType<AssistantItem>()
         .where(_assistantHasText)
         .length;
-    if (process.isEmpty || (tools == 0 && messages < 2)) {
-      // Short turn: nothing to fold, but the answer still closes the turn.
-      return _contentRows(segment, actionTarget: answer);
-    }
-    final label = [
-      '已完成',
-      if (tools > 0) '$tools 个工具调用',
-      if (messages > 0) '$messages 条消息',
-    ].join(' · ');
+    if (tools == 0 && messages < 2) return _contentRows(process);
     return [
       _TurnProcessDisplayRow(
-        processKey: 'tp:${answer.turn}:${segment.first.seq}',
-        label: label,
+        processKey: 'tp:$turn:${process.first.seq}',
+        label: [
+          '已完成',
+          if (tools > 0) '$tools 个工具调用',
+          if (messages > 0) '$messages 条消息',
+        ].join(' · '),
         rows: _contentRows(process),
       ),
-      _ItemDisplayRow(answer, actions: true),
     ];
   }
 
-  /// Flattens a segment into rows.
-  ///
-  /// [actionTarget] is the single item allowed to carry the copy row: the
-  /// answer that closes a finished turn. Everything inside a folded process,
-  /// an intermediate step, or a still-running segment passes null — that is
-  /// the console's rule, and it is what keeps a long turn from sprouting a
-  /// copy button on every intermediate message.
-  List<_DisplayRow> _contentRows(
-    List<TranscriptItem> items, {
-    TranscriptItem? actionTarget,
-  }) {
+  List<_DisplayRow> _contentRows(List<TranscriptItem> items) {
     final rows = <_DisplayRow>[];
     var index = 0;
     while (index < items.length) {
       final item = items[index];
-      if (item is ToolItem) {
+      if (item is ToolItem && item.ask == null) {
         var end = index + 1;
-        while (end < items.length && items[end] is ToolItem) {
+        while (end < items.length &&
+            items[end] is ToolItem &&
+            (items[end] as ToolItem).ask == null) {
           end += 1;
         }
         final run = items.sublist(index, end).cast<ToolItem>();
@@ -568,12 +631,7 @@ class _ChatScreenState extends State<ChatScreen>
         index = end;
         continue;
       }
-      rows.add(
-        _ItemDisplayRow(
-          item,
-          actions: identical(item, actionTarget),
-        ),
-      );
+      rows.add(_ItemDisplayRow(item));
       index += 1;
     }
     return rows;
@@ -624,7 +682,17 @@ class _ChatScreenState extends State<ChatScreen>
       }
       return AssistantMessageView(item: item, showActions: row.actions);
     }
-    if (item is ToolItem) return ToolCard(item: item);
+    if (item is ToolItem) {
+      final ask = item.ask;
+      if (ask != null) {
+        return AskHistoryTile(
+          request: ask,
+          resolution: item.askResolution,
+          running: item.isRunning,
+        );
+      }
+      return ToolCard(item: item);
+    }
     if (item is NoticeItem) return NoticeView(item: item);
     return const SizedBox.shrink();
   }
@@ -663,6 +731,35 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
+  Future<void> _openAsk(AskRequest request) async {
+    if (_askSheetOpen || !_chat.isAskPending(request.id)) return;
+    final draft = _askDrafts.putIfAbsent(request.id, AskDraft.new);
+    _askSheetOpen = true;
+    _focus.unfocus();
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        constraints: const BoxConstraints(maxWidth: 600),
+        builder: (context) => ListenableBuilder(
+          listenable: _chat,
+          builder: (context, _) => AskAnswerSheet(
+            request: request,
+            draft: draft,
+            pending: _chat.isAskPending(request.id),
+            busy: _chat.isAskSettling(request.id),
+            onSettle: (answers, cancel) =>
+                _chat.settleAsk(request.id, answers, cancel: cancel),
+          ),
+        ),
+      );
+    } finally {
+      _askSheetOpen = false;
+    }
+  }
+
   Future<void> _decideApproval(String decision) async {
     if (_approvalBusy) return;
     setState(() => _approvalBusy = true);
@@ -686,35 +783,50 @@ class _ChatScreenState extends State<ChatScreen>
       showDragHandle: true,
       builder: (sheet) {
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 20, 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '输入选项',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _SheetHeader(
+                  title: '会话设置',
+                  onClose: () => Navigator.pop(sheet),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    children: [
+                      _OptionCard(
+                        icon: Icons.tune_rounded,
+                        title: '模型与思考强度',
+                        subtitle: _modelLabel() ?? '选择模型',
+                        monoSubtitle: true,
+                        onTap: () => Navigator.pop(sheet, 'model'),
+                      ),
+                      const SizedBox(height: 8),
+                      _OptionCard(
+                        icon: Icons.shield_outlined,
+                        title: '工具权限档位',
+                        subtitle:
+                            '${_chat.permission.label} · ${_chat.permission.description}',
+                        onTap: () => Navigator.pop(sheet, 'permission'),
+                      ),
+                      if (_chat.contextUsage != null) ...[
+                        const SizedBox(height: 8),
+                        _OptionCard(
+                          icon: Icons.donut_large_rounded,
+                          title: '上下文窗口占用',
+                          subtitle:
+                              '已使用 ${_chat.contextUsage!.percent}% · 查看分项或压缩',
+                          onTap: () => Navigator.pop(sheet, 'context'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-              ),
-              ListTile(
-                leading: const Icon(Icons.auto_awesome_outlined),
-                title: const Text('模型'),
-                subtitle: Text(_modelLabel() ?? '选择模型'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.pop(sheet, 'model'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.shield_outlined),
-                title: const Text('权限'),
-                subtitle: Text(_chat.permission.label),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.pop(sheet, 'permission'),
-              ),
-              const SizedBox(height: 8),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -722,13 +834,9 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted) return;
     if (action == 'model') await _pickModel();
     if (action == 'permission') await _pickPermission();
+    if (action == 'context') await _openContext();
   }
 
-  /// Opens the breakdown sheet for the ring under the composer.
-  ///
-  /// The reading is refreshed first: the sheet is opened rarely and the number
-  /// the reader acts on should be the current one, not the one from the last
-  /// turn boundary.
   Future<void> _openContext() async {
     await _chat.refreshContextUsage();
     final usage = _chat.contextUsage;
@@ -740,6 +848,7 @@ class _ChatScreenState extends State<ChatScreen>
       onCompact: _chat.compactContext,
     );
   }
+
   Future<void> _pickModel() async {
     final picked = await showModelPicker(
       context: context,
@@ -758,61 +867,47 @@ class _ChatScreenState extends State<ChatScreen>
     final selected = await showModalBottomSheet<PermissionChoice>(
       context: context,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                '权限档位',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SheetHeader(
+                title: '工具权限档位',
+                onClose: () => Navigator.pop(sheet),
               ),
-            ),
-            for (final choice in PermissionChoice.values)
-              ListTile(
-                leading: Icon(
-                  switch (choice) {
-                    PermissionChoice.readOnly => Icons.visibility_outlined,
-                    PermissionChoice.autoEdit => Icons.edit_outlined,
-                    PermissionChoice.plan => Icons.map_outlined,
-                    PermissionChoice.approveForMe =>
-                      Icons.verified_user_outlined,
-                    PermissionChoice.full => Icons.gpp_maybe_outlined,
-                  },
-                  color: choice == PermissionChoice.full
-                      ? context.deniaDanger
-                      : null,
-                ),
-                title: Text(
-                  choice.label,
-                  style: TextStyle(
-                    color: choice == PermissionChoice.full
-                        ? context.deniaDanger
-                        : null,
-                  ),
-                ),
-                subtitle: Text(
-                  choice.description,
-                  style: const TextStyle(fontSize: 11.5, height: 1.4),
-                ),
-                trailing: _chat.permission == choice
-                    ? const Icon(Icons.check, size: 18)
-                    : null,
-                onTap: () => Navigator.pop(context, choice),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
-              child: Text(
-                '档位会在电脑端立即生效；完全访问会跳过所有工具审批。',
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.5,
-                  color: context.deniaMuted,
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    for (final choice in PermissionChoice.values) ...[
+                      _PermissionTile(
+                        choice: choice,
+                        selected: _chat.permission == choice,
+                        onTap: () => Navigator.pop(sheet, choice),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 4, 4, 2),
+                      child: Text(
+                        '权限变更将在桌面端立即生效。「完全访问」会跳过一切读写与命令确认。',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.5,
+                          color: context.deniaTertiary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -823,6 +918,277 @@ class _ChatScreenState extends State<ChatScreen>
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(error)));
     }
+  }
+}
+
+/// Minimalist right-edge conversation turn axis evolved from Denia Desktop
+/// (`web/src/styles/conversation.css` `.axis-rail`).
+class _TurnAxisRail extends StatelessWidget {
+  const _TurnAxisRail({
+    required this.turnIndices,
+    required this.totalRows,
+    required this.atBottom,
+    required this.onSelectRatio,
+  });
+
+  final List<int> turnIndices;
+  final int totalRows;
+  final bool atBottom;
+  final ValueChanged<double> onSelectRatio;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = turnIndices.length > 10
+        ? [
+            for (var i = 0; i < 10; i += 1)
+              turnIndices[(i * (turnIndices.length - 1) / 9).round()],
+          ]
+        : turnIndices;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < visible.length; i += 1)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              final ratio = i == visible.length - 1
+                  ? 1.0
+                  : totalRows <= 1
+                  ? 0.0
+                  : visible[i] / (totalRows - 1);
+              onSelectRatio(ratio);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: (i == visible.length - 1 && atBottom) ? 10 : 6,
+                  height: 1.6,
+                  decoration: BoxDecoration(
+                    color: (i == visible.length - 1 && atBottom)
+                        ? context.deniaText.withValues(alpha: 0.55)
+                        : context.deniaText.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _SheetHeader extends StatelessWidget {
+  const _SheetHeader({required this.title, required this.onClose});
+
+  final String title;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 14, 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.25,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '关闭',
+            onPressed: onClose,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 19,
+              color: context.deniaMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OptionCard extends StatelessWidget {
+  const _OptionCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.monoSubtitle = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool monoSubtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: context.deniaRaised,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: context.deniaBorderSubtle, width: 0.8),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 19, color: context.deniaMuted),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: monoSubtitle
+                          ? monoStyle(
+                              context,
+                              size: 11.5,
+                              color: context.deniaTertiary,
+                            )
+                          : TextStyle(
+                              fontSize: 12,
+                              color: context.deniaMuted,
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: context.deniaTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PermissionTile extends StatelessWidget {
+  const _PermissionTile({
+    required this.choice,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final PermissionChoice choice;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDanger = choice == PermissionChoice.full;
+    final icon = switch (choice) {
+      PermissionChoice.readOnly => Icons.visibility_outlined,
+      PermissionChoice.autoEdit => Icons.edit_note_rounded,
+      PermissionChoice.plan => Icons.architecture_rounded,
+      PermissionChoice.approveForMe => Icons.verified_user_outlined,
+      PermissionChoice.full => Icons.gpp_maybe_outlined,
+    };
+
+    return Material(
+      color: selected
+          ? (isDanger
+                ? context.deniaDanger.withValues(alpha: 0.1)
+                : context.deniaActiveFill)
+          : context.deniaRaised,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected
+                  ? (isDanger
+                        ? context.deniaDanger.withValues(alpha: 0.35)
+                        : context.deniaBorderStrong)
+                  : context.deniaBorderSubtle,
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: isDanger
+                    ? context.deniaDanger
+                    : selected
+                    ? context.deniaText
+                    : context.deniaMuted,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      choice.label,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: isDanger ? context.deniaDanger : null,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      choice.description,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.4,
+                        color: context.deniaMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (selected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 18,
+                  color: isDanger ? context.deniaDanger : context.deniaText,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -843,167 +1209,201 @@ class _RewindSheet extends StatelessWidget {
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.80,
         ),
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              '回退到此消息？',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.2,
-              ),
+            _SheetHeader(
+              title: '回退到此消息？',
+              onClose: () => Navigator.of(context).pop(false),
             ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                color: context.deniaRaised,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                preview.isEmpty ? '（图片消息）' : preview,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.5,
-                  color: context.deniaMuted,
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              changes.isEmpty
-                  ? '将删除这条消息及之后的对话，没有文件变化。此操作不可撤销。'
-                  : '将删除这条消息及之后的对话，并恢复 ${changes.length} 个文件。此操作不可撤销。',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.55,
-                color: context.deniaMuted,
-              ),
-            ),
-            if (running) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                decoration: BoxDecoration(
-                  color: context.deniaWarning.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: context.deniaWarning.withValues(alpha: 0.25),
-                    width: 0.5,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.stop_circle_outlined,
-                      size: 15,
-                      color: context.deniaWarning,
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: context.deniaBubble,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: context.deniaBorderSubtle,
+                        width: 0.8,
+                      ),
                     ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        '当前回复还在运行，回退前会先中断这一轮。',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.4,
-                          color: context.deniaWarning,
+                    child: Text(
+                      preview.isEmpty ? '（图片消息）' : preview,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.5,
+                        color: context.deniaText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    changes.isEmpty
+                        ? '将截断这条消息及之后的对话历史（不涉及文件改动）。此操作不可撤销。'
+                        : '将截断这条消息及之后的对话历史，并还原 ${changes.length} 个工作区文件。此操作不可撤销。',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.55,
+                      color: context.deniaMuted,
+                    ),
+                  ),
+                  if (running) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.deniaWarning.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: context.deniaWarning.withValues(alpha: 0.28),
+                          width: 0.8,
                         ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.stop_circle_outlined,
+                            size: 16,
+                            color: context.deniaWarning,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '当前轮次仍在执行，回退前将先自动中断当前任务。',
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.4,
+                                color: context.deniaWarning,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
-                ),
-              ),
-            ],
-            if (changes.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(
-                '文件变化',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.7,
-                  color: context.deniaMuted,
-                ),
-              ),
-              const SizedBox(height: 5),
-              for (final change in changes.take(8))
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(
-                    children: [
-                      Icon(
-                        change.restores
-                            ? Icons.settings_backup_restore_rounded
-                            : Icons.delete_outline_rounded,
-                        size: 14,
-                        color: change.restores
-                            ? context.deniaMuted
-                            : context.deniaDanger,
+                  if (changes.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      '涉及文件变更',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: context.deniaTertiary,
                       ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          change.path,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: monoStyle(
-                            context,
-                            size: 11.5,
-                            color: context.deniaMuted,
-                          ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.deniaRaised,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: context.deniaBorderSubtle,
+                          width: 0.8,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        change.restores ? '恢复' : '删除',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: change.restores
-                              ? context.deniaFaint
-                              : context.deniaDanger,
+                      child: Column(
+                        children: [
+                          for (final change in changes.take(8))
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    change.restores
+                                        ? Icons.settings_backup_restore_rounded
+                                        : Icons.delete_outline_rounded,
+                                    size: 14,
+                                    color: change.restores
+                                        ? context.deniaMuted
+                                        : context.deniaDanger,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      change.path,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: monoStyle(
+                                        context,
+                                        size: 11.5,
+                                        color: context.deniaText,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    change.restores ? '恢复' : '删除',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: change.restores
+                                          ? context.deniaTertiary
+                                          : context.deniaDanger,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (changes.length > 8)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  '还有 ${changes.length - 8} 个文件…',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: context.deniaTertiary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(context).pop(false),
+                          child: const Text('取消'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () => Navigator.of(context).pop(true),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: context.deniaDanger,
+                            foregroundColor: context.isDark
+                                ? DeniaTheme.darkBg
+                                : Colors.white,
+                          ),
+                          child: const Text('确认回退'),
                         ),
                       ),
                     ],
                   ),
-                ),
-              if (changes.length > 8)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(
-                    '还有 ${changes.length - 8} 个文件…',
-                    style: TextStyle(fontSize: 10.5, color: context.deniaFaint),
-                  ),
-                ),
-            ],
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(context).pop(false),
-                    child: const Text('取消'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(context).pop(true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: context.deniaDanger,
-                      foregroundColor: context.isDark
-                          ? Colors.black
-                          : Colors.white,
-                    ),
-                    child: const Text('确认回退'),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -1029,38 +1429,41 @@ class _ChatBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = danger ? context.deniaDanger : context.deniaMuted;
+    final color = danger ? context.deniaDanger : context.deniaWarning;
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-      padding: const EdgeInsets.fromLTRB(11, 6, 4, 6),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
       decoration: BoxDecoration(
-        color: danger
-            ? context.deniaDanger.withValues(alpha: 0.07)
-            : context.deniaSurface,
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(
-          color: danger
-              ? context.deniaDanger.withValues(alpha: 0.25)
-              : context.deniaBorder,
-        ),
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.24), width: 0.8),
       ),
       child: Row(
         children: [
+          Icon(
+            danger
+                ? Icons.error_outline_rounded
+                : Icons.wifi_tethering_error_rounded,
+            size: 15,
+            color: color,
+          ),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               text,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11.5, height: 1.4, color: color),
+              style: TextStyle(fontSize: 12, height: 1.4, color: color),
             ),
           ),
           TextButton(
             onPressed: onAction,
             style: TextButton.styleFrom(
+              foregroundColor: color,
               minimumSize: const Size(0, 30),
               visualDensity: VisualDensity.compact,
             ),
-            child: Text(actionLabel, style: const TextStyle(fontSize: 11.5)),
+            child: Text(actionLabel, style: const TextStyle(fontSize: 12)),
           ),
           if (onClose != null)
             IconButton(
@@ -1069,7 +1472,7 @@ class _ChatBanner extends StatelessWidget {
               icon: Icon(
                 Icons.close_rounded,
                 size: 15,
-                color: context.deniaFaint,
+                color: color,
               ),
             ),
         ],
@@ -1086,7 +1489,6 @@ sealed class _DisplayRow {
 class _ItemDisplayRow extends _DisplayRow {
   const _ItemDisplayRow(this.item, {this.actions = false});
 
-  /// This row closes a finished turn and may show the copy key.
   final bool actions;
   final TranscriptItem item;
 
@@ -1132,24 +1534,40 @@ class _ScrollLatestButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: context.deniaSurface,
-      shape: const CircleBorder(),
+      color: context.deniaLayer2,
+      shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
-      elevation: 2,
+      elevation: 3,
       shadowColor: Colors.black.withValues(alpha: 0.35),
       child: InkWell(
         onTap: onTap,
+        customBorder: const StadiumBorder(),
         child: Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: context.deniaBorder),
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: ShapeDecoration(
+            shape: StadiumBorder(
+              side: BorderSide(color: context.deniaBorder, width: 0.8),
+            ),
           ),
-          child: Icon(
-            Icons.arrow_downward_rounded,
-            size: 17,
-            color: context.deniaMuted,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.arrow_downward_rounded,
+                size: 14,
+                color: context.deniaText,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '回到底部',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: context.deniaText,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1166,18 +1584,25 @@ class _LoadOlderButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Center(
         child: loading
-            ? const SizedBox(
+            ? SizedBox(
                 width: 16,
                 height: 16,
-                child: CircularProgressIndicator(strokeWidth: 1.6),
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: context.deniaText,
+                ),
               )
-            : TextButton.icon(
+            : OutlinedButton.icon(
                 onPressed: onPressed,
-                icon: const Icon(Icons.history_rounded, size: 16),
-                label: const Text('加载更早的消息', style: TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+                icon: const Icon(Icons.history_rounded, size: 15),
+                label: const Text('加载更早记录', style: TextStyle(fontSize: 12)),
               ),
       ),
     );
@@ -1198,19 +1623,27 @@ class _CenteredError extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.cloud_off_outlined, size: 34, color: context.deniaMuted),
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 34,
+              color: context.deniaTertiary,
+            ),
             const SizedBox(height: 12),
             Text(
               message,
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 13.5,
                 height: 1.5,
                 color: context.deniaMuted,
               ),
             ),
             const SizedBox(height: 16),
-            OutlinedButton(onPressed: onRetry, child: const Text('重试')),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('重试连接'),
+            ),
           ],
         ),
       ),

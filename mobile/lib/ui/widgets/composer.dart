@@ -2,19 +2,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/context_usage.dart';
 import '../../theme.dart';
-import 'context_ring.dart';
+import 'composer_glass.dart';
 import 'composer_morph.dart';
-import 'input_surface.dart';
+import 'context_ring.dart';
 
-/// A collapsible elevated composer in the reference material.
+/// Collapsible frosted-glass composer preserving the original morphing layout:
 ///
-/// Closed: [+ add] [draft ....................] [send/stop]
+/// Closed: [+ add] [draft ....................] [ring + send/stop]
 /// Open:   [draft ...................................]
-///         [+ add] [model]                    [send/stop]
+///         [+ add] [model + effort]           [ring + send/stop]
 ///
 /// The add key exists before expansion. Once the key drops to the action row,
-/// the draft slides back to the card's line head. Permission lives in the
-/// header/menu instead of competing with the draft.
+/// the draft slides smoothly back to the card's line head.
 class Composer extends StatefulWidget {
   const Composer({
     super.key,
@@ -29,6 +28,7 @@ class Composer extends StatefulWidget {
     required this.onStop,
     required this.onAddTap,
     required this.onModelTap,
+    this.reasoningEffort,
     this.contextUsage,
     this.onContextTap,
   });
@@ -40,15 +40,12 @@ class Composer extends StatefulWidget {
   final bool cancelling;
   final bool connected;
   final String? modelLabel;
+  final String? reasoningEffort;
   final Future<void> Function() onSend;
   final Future<void> Function() onStop;
   final VoidCallback onAddTap;
   final VoidCallback onModelTap;
-
-  /// Context occupancy, or null when the host has not reported one.
   final ContextUsage? contextUsage;
-
-  /// Opens the breakdown sheet; only meaningful with [contextUsage].
   final VoidCallback? onContextTap;
 
   @override
@@ -65,12 +62,19 @@ class _ComposerState extends State<Composer>
     parent: _open,
     curve: const Interval(0.18, 1, curve: Curves.easeOut),
   );
+  late final ValueNotifier<bool> _hasDraft = ValueNotifier(
+    widget.controller.text.trim().isNotEmpty,
+  );
+  String? _lastDraft;
+  bool _focused = false;
 
   @override
   void initState() {
     super.initState();
+    _focused = widget.focusNode.hasFocus;
+    _lastDraft = widget.controller.text;
     widget.focusNode.addListener(_syncOpen);
-    widget.controller.addListener(_syncOpen);
+    widget.controller.addListener(_syncDraft);
     _syncOpen();
   }
 
@@ -82,8 +86,9 @@ class _ComposerState extends State<Composer>
       widget.focusNode.addListener(_syncOpen);
     }
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.removeListener(_syncOpen);
-      widget.controller.addListener(_syncOpen);
+      oldWidget.controller.removeListener(_syncDraft);
+      widget.controller.addListener(_syncDraft);
+      _syncDraft();
     }
     _syncOpen();
   }
@@ -91,14 +96,28 @@ class _ComposerState extends State<Composer>
   @override
   void dispose() {
     widget.focusNode.removeListener(_syncOpen);
-    widget.controller.removeListener(_syncOpen);
+    widget.controller.removeListener(_syncDraft);
+    _hasDraft.dispose();
     _open.dispose();
     super.dispose();
   }
 
+  void _syncDraft() {
+    final text = widget.controller.text;
+    if (text == _lastDraft) return;
+    _lastDraft = text;
+    final hasDraft = text.trim().isNotEmpty;
+    if (_hasDraft.value == hasDraft) return;
+    _hasDraft.value = hasDraft;
+    _syncOpen();
+  }
+
   void _syncOpen() {
-    final shouldOpen =
-        widget.focusNode.hasFocus || widget.controller.text.trim().isNotEmpty;
+    final hasFocus = widget.focusNode.hasFocus;
+    if (hasFocus != _focused && mounted) {
+      setState(() => _focused = hasFocus);
+    }
+    final shouldOpen = hasFocus || _hasDraft.value;
     if (shouldOpen) {
       if (!_open.isForwardOrCompleted) _open.forward();
     } else if (!_open.isDismissed) {
@@ -109,8 +128,8 @@ class _ComposerState extends State<Composer>
   @override
   Widget build(BuildContext context) {
     final selectorFill = context.isDark
-        ? DeniaTheme.darkInputSelector
-        : DeniaTheme.lightInputSelector;
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.055);
 
     final field = TextField(
       controller: widget.controller,
@@ -121,6 +140,7 @@ class _ComposerState extends State<Composer>
       textInputAction: TextInputAction.newline,
       style: const TextStyle(fontSize: 15, height: 1.4),
       cursorWidth: 1.6,
+      cursorColor: context.deniaText,
       decoration: InputDecoration(
         isDense: true,
         filled: false,
@@ -130,13 +150,21 @@ class _ComposerState extends State<Composer>
         disabledBorder: InputBorder.none,
         errorBorder: InputBorder.none,
         focusedErrorBorder: InputBorder.none,
-        contentPadding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
-        hintText: widget.connected ? '给 Denia 发消息…' : '连接断开，等待重连…',
+        contentPadding: const EdgeInsets.fromLTRB(6, 10, 4, 10),
+        hintStyle: TextStyle(
+          color: MediaQuery.highContrastOf(context)
+              ? context.deniaText
+              : context.deniaMuted,
+        ),
+        hintText: !widget.connected
+            ? '连接断开，等待重连…'
+            : widget.running
+            ? '补充要求以引导当前轮次…'
+            : '给 Denia 发消息…',
       ),
     );
 
     final add = _AddKey(onTap: widget.onAddTap, fill: selectorFill);
-
 
     final usage = widget.contextUsage;
     final ring = usage == null
@@ -145,31 +173,33 @@ class _ComposerState extends State<Composer>
             usage: usage,
             onTap: widget.onContextTap ?? () {},
           );
+
     final footer = FadeTransition(
       opacity: _fade,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.5,
+          maxWidth: MediaQuery.sizeOf(context).width * 0.52,
         ),
         child: _ModelPill(
           label: widget.modelLabel ?? '选择模型',
+          effort: widget.reasoningEffort,
           fill: selectorFill,
           onTap: widget.onModelTap,
         ),
       ),
     );
 
-    final trailing = ValueListenableBuilder<TextEditingValue>(
-      valueListenable: widget.controller,
-      builder: (context, value, _) {
-        final empty = value.text.trim().isEmpty;
-        final stop = widget.running && empty;
+    // Cursor moves and edits to an existing draft do not change the action.
+    final trailing = ValueListenableBuilder<bool>(
+      valueListenable: _hasDraft,
+      builder: (context, hasDraft, _) {
+        final stop = widget.running && !hasDraft;
         return _PrimaryKey(
           busy: stop ? widget.cancelling : widget.sending,
           enabled:
               widget.connected &&
               !(stop ? widget.cancelling : widget.sending) &&
-              (stop || !empty),
+              (stop || hasDraft),
           tooltip: stop
               ? '停止本轮'
               : widget.running
@@ -190,12 +220,16 @@ class _ComposerState extends State<Composer>
       minimum: const EdgeInsets.only(bottom: 8),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-        child: InputSurface(
-          radius: 28,
-          padding: const EdgeInsets.all(7),
+        child: ComposerGlass(
+          focused: _focused,
           child: ComposerMorph(
             open: _open,
-            children: [field, add, footer, _TrailingCluster(ring: ring, action: trailing)],
+            children: [
+              field,
+              add,
+              footer,
+              _TrailingCluster(ring: ring, action: trailing),
+            ],
           ),
         ),
       ),
@@ -203,11 +237,6 @@ class _ComposerState extends State<Composer>
   }
 }
 
-/// The ring and the send/stop key as one slot.
-///
-/// [ComposerMorph] lays out exactly four children and pins the last one to the
-/// card's trailing edge; folding the ring in here keeps that contract while
-/// still riding both controls into the action row together.
 class _TrailingCluster extends StatelessWidget {
   const _TrailingCluster({required this.ring, required this.action});
 
@@ -220,7 +249,6 @@ class _TrailingCluster extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         ring,
-        // The ring already carries its own 40px tap box.
         if (ring is! SizedBox) const SizedBox(width: 2),
         action,
       ],
@@ -249,9 +277,17 @@ class _AddKey extends StatelessWidget {
             child: InkWell(
               onTap: onTap,
               customBorder: const CircleBorder(),
-              child: SizedBox(
+              child: Container(
                 width: 32,
                 height: 32,
+                decoration: ShapeDecoration(
+                  shape: CircleBorder(
+                    side: BorderSide(
+                      color: context.deniaBorderSubtle,
+                      width: 0.6,
+                    ),
+                  ),
+                ),
                 child: Icon(
                   Icons.add_rounded,
                   size: 18,
@@ -271,28 +307,42 @@ class _ModelPill extends StatelessWidget {
     required this.label,
     required this.fill,
     required this.onTap,
+    this.effort,
   });
 
   final String label;
+  final String? effort;
   final Color fill;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final hasEffort = effort != null && effort!.isNotEmpty;
     return Material(
       color: fill,
-      borderRadius: BorderRadius.circular(16),
+      shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        customBorder: const StadiumBorder(),
         child: Container(
-          height: 28,
-          padding: const EdgeInsets.fromLTRB(8, 0, 5, 0),
+          height: 30,
+          padding: const EdgeInsets.fromLTRB(10, 0, 6, 0),
+          decoration: ShapeDecoration(
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: context.deniaBorderSubtle,
+                width: 0.6,
+              ),
+            ),
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.auto_awesome, size: 12, color: context.deniaMuted),
-              const SizedBox(width: 4),
+              if (hasEffort) ...[
+                DeniaEffortMeter(effort: effort, height: 11),
+                const SizedBox(width: 6),
+              ],
               Flexible(
                 child: Text(
                   label,
@@ -309,7 +359,7 @@ class _ModelPill extends StatelessWidget {
               Icon(
                 Icons.expand_more_rounded,
                 size: 14,
-                color: context.deniaMuted,
+                color: context.deniaTertiary,
               ),
             ],
           ),
@@ -336,6 +386,7 @@ class _PrimaryKey extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg = context.scheme.onPrimary;
     return Tooltip(
       message: tooltip,
       child: SizedBox(
@@ -344,6 +395,11 @@ class _PrimaryKey extends StatelessWidget {
         child: FilledButton(
           onPressed: enabled ? () => onPressed() : null,
           style: FilledButton.styleFrom(
+            backgroundColor: context.scheme.primary,
+            foregroundColor: fg,
+            disabledBackgroundColor: context.deniaText.withValues(alpha: 0.09),
+            disabledForegroundColor: context.deniaText.withValues(alpha: 0.28),
+            minimumSize: const Size(42, 42),
             padding: EdgeInsets.zero,
             shape: const CircleBorder(),
           ),
@@ -354,11 +410,14 @@ class _PrimaryKey extends StatelessWidget {
               child: FadeTransition(opacity: animation, child: child),
             ),
             child: busy
-                ? const SizedBox(
-                    key: ValueKey('busy'),
+                ? SizedBox(
+                    key: const ValueKey('busy'),
                     width: 15,
                     height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: fg,
+                    ),
                   )
                 : Icon(icon, key: ValueKey(icon), size: 20),
           ),

@@ -1,6 +1,5 @@
+import { askFromEnvelope, type AskCardData } from './ask'
 import type {
-  AskQuestion,
-  AskResolution,
   ContentBlock,
   SessionEnvelope,
   StreamChunk,
@@ -11,17 +10,6 @@ import type {
 import type { BlockType } from './generated/core'
 import { editDiff, editStartLines, parseArgsObject, toolResultMeta, writeDiff } from './toolDisplay'
 import type { EditDiff, TodoSnapshotItem, ToolResultMeta } from './toolDisplay'
-
-/** `ask` 工具的问答载荷(挂在对应工具行上)。 */
-export interface AskCardData {
-  requestId: string
-  questions: AskQuestion[]
-  timeoutMs: number
-  /** 请求发起时刻(epoch ms),倒计时用。 */
-  startedAt: number
-  /** 已结算时的结果;缺省 = 仍在等待。 */
-  resolution?: AskResolution
-}
 
 /** One rendered block inside an assistant message. */
 export interface UiBlock {
@@ -674,24 +662,21 @@ export function foldEvents(events: SessionEnvelope[], parentSessionId?: string):
         break
       case 'ask-requested': {
         const node = tools.get(event.call_id)
-        const ask: AskCardData = {
-          requestId: event.request_id,
-          questions: event.questions,
-          timeoutMs: event.timeout_ms,
-          startedAt: event.time,
-        }
+        const ask = askFromEnvelope(event)
         if (node) {
           node.ask = ask
         } else {
           closeOpen()
-          nodes.push({
+          const orphan: Extract<TranscriptNode, { kind: 'tool' }> = {
             kind: 'tool',
             callId: event.call_id,
             name: 'ask',
             args: '',
             seq: event.seq,
             ask,
-          })
+          }
+          tools.set(event.call_id, orphan)
+          nodes.push(orphan)
         }
         break
       }
@@ -1088,21 +1073,12 @@ function applyEnvelopeStep(
       return nodes
     // ask 的提问/结算挂到对应工具行(卡片与工具行同体,不产生游离节点)。
     case 'ask-requested': {
-      const patch = (node: Extract<TranscriptNode, { kind: 'tool' }>) => ({
-        ...node,
-        ask: {
-          requestId: event.request_id,
-          questions: event.questions,
-          timeoutMs: event.timeout_ms,
-          startedAt: event.time,
-          resolution: undefined,
-        },
-      })
+      const ask = askFromEnvelope(event)
       for (let i = nodes.length - 1; i >= 0; i--) {
         const node = nodes[i]
         if (node.kind === 'tool' && node.callId === event.call_id) {
           const copy = nodes.slice()
-          copy[i] = patch(node)
+          copy[i] = { ...node, ask }
           return copy
         }
       }
@@ -1115,12 +1091,7 @@ function applyEnvelopeStep(
           name: 'ask',
           args: '',
           seq: event.seq,
-          ask: {
-            requestId: event.request_id,
-            questions: event.questions,
-            timeoutMs: event.timeout_ms,
-            startedAt: event.time,
-          },
+          ask,
         },
       ]
     }
@@ -1650,11 +1621,10 @@ function closedTurnRows(
   if (lastWork < 0) return span.map((node) => ({ kind: 'node', node }) as TranscriptRow)
   const foldEnd = lastWork + 1
   const prefix = span.slice(0, foldEnd)
-  // 用户消息、**父代理来信**与**带图注入**是对话内容,必须留在原位:
-  // 前者被藏进 "worked X" 后子代理读不到主代理交代了什么;后者藏起来
-  // 用户就看不到模型究竟注入了哪张图。
+  // Human messages and decisions stay visible when background work is folded.
   const inPlace = (node: TranscriptNode) =>
     node.kind === 'user' ||
+    (node.kind === 'tool' && node.ask !== undefined) ||
     (node.kind === 'context-injection' &&
       (node.fromParentAgent === true || (node.images?.length ?? 0) > 0))
   const hidden = prefix.filter((node) => !inPlace(node))
@@ -1664,7 +1634,7 @@ function closedTurnRows(
     ? {
       kind: 'overview',
       durationMs: Math.max(0, endNode.time - marker.time),
-      toolCount: span.reduce((count, node) => count + (node.kind === 'tool' ? 1 : 0), 0),
+      toolCount: hidden.reduce((count, node) => count + (node.kind === 'tool' ? 1 : 0), 0),
       hidden,
       defaultOpen: !span.slice(foldEnd).some(rendersContent),
     }

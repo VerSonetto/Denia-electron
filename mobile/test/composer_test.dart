@@ -98,6 +98,41 @@ void main() {
     expect(sends, 2);
   });
 
+  testWidgets('an existing draft does not rebuild the primary key', (
+    tester,
+  ) async {
+    final controller = TextEditingController();
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(
+      _composer(
+        controller: controller,
+        focus: focus,
+        running: false,
+        onSend: () {},
+        onStop: () {},
+      ),
+    );
+    await tester.enterText(find.byType(TextField), 'draft');
+    await tester.pumpAndSettle();
+    final button = find.byType(FilledButton);
+    final enabled = tester.widget<FilledButton>(button);
+    expect(enabled.onPressed, isNotNull);
+
+    controller.selection = const TextSelection.collapsed(offset: 1);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(button), same(enabled));
+
+    controller.text = 'updated draft';
+    await tester.pump();
+    expect(tester.widget<FilledButton>(button), same(enabled));
+
+    controller.text = ' \n ';
+    await tester.pump();
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+  });
+
   testWidgets('the model key becomes tappable with the composer', (
     tester,
   ) async {

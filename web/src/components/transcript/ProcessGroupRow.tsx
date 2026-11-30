@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import { t } from '../../i18n'
 import { transcriptNodeKey, type ProcessGroupRow, type TranscriptNode } from '../../fold'
 import { parseArgsObject } from '../../toolDisplay'
-import type { AskAnswer } from '../../types'
 import {
   IconAgentSpawn,
   IconChevron,
@@ -164,15 +163,7 @@ function completedSummary(nodes: readonly TranscriptNode[]): string {
   return ranked.length > 3 ? t('processGroupSummaryMore', { title }) : title
 }
 
-export function ProcessGroup({
-  row,
-  onAskAnswer,
-  onAskCancel,
-}: {
-  row: ProcessGroupRow
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  onAskCancel?: (requestId: string) => void
-}) {
+export function ProcessGroup({ row }: { row: ProcessGroupRow }) {
   const [open, setOpen] = useState(false)
   const live = useMemo(
     () => (row.running ? currentActivity(row.nodes) : null),
@@ -199,12 +190,7 @@ export function ProcessGroup({
       {open && (
         <div className="process-body work-process-body">
           {row.nodes.map((node) => (
-            <NodeView
-              key={transcriptNodeKey(node)}
-              node={node}
-              onAskAnswer={onAskAnswer}
-              onAskCancel={onAskCancel}
-            />
+            <NodeView key={transcriptNodeKey(node)} node={node} />
           ))}
         </div>
       )}

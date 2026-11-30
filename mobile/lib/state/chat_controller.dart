@@ -8,6 +8,7 @@ import '../core/errors.dart';
 import '../core/json.dart';
 import '../data/api_client.dart';
 import '../data/sse.dart';
+import '../models/ask.dart';
 import '../models/context_usage.dart';
 import '../models/session.dart';
 import '../models/transcript.dart';
@@ -42,6 +43,8 @@ class ChatController extends ChangeNotifier {
 
   final List<SessionEnvelope> _envelopes = [];
   final Set<int> _seen = {};
+  final Set<String> _settlingAsks = {};
+  final Set<String> _acknowledgedAsks = {};
   int _lastSeq = 0;
   int _oldestSeq = 0;
   bool _hasMoreBefore = false;
@@ -86,6 +89,12 @@ class ChatController extends ChangeNotifier {
   String? get error => _error;
   List<TranscriptItem> get items => folder.items;
   PendingApproval? get pendingApproval => folder.pendingApproval;
+  Iterable<AskRequest> get pendingAsks => folder.pendingAsks.where(
+    (ask) => !_acknowledgedAsks.contains(ask.id),
+  );
+  bool isAskPending(String id) =>
+      folder.hasPendingAsk(id) && !_acknowledgedAsks.contains(id);
+  bool isAskSettling(String id) => _settlingAsks.contains(id);
   String get title => folder.title ?? _title ?? _summary.displayTitle;
   String get location => header?.cwdName ?? _summary.cwdName;
   ModelChoice? get selection =>
@@ -442,6 +451,34 @@ class ChatController extends ChangeNotifier {
     }
   }
 
+  Future<String?> settleAsk(
+    String requestId,
+    List<AskAnswer> answers, {
+    bool cancel = false,
+  }) async {
+    if (_disposed || !isAskPending(requestId) || !_settlingAsks.add(requestId)) {
+      return null;
+    }
+    _notifyNow();
+    try {
+      await _apiProvider().settleAsk(sessionId, requestId, answers, cancel: cancel);
+      if (folder.hasPendingAsk(requestId)) _acknowledgedAsks.add(requestId);
+      return null;
+    } on ApiException catch (error) {
+      if (error.isAuthFailure) _notifyAuthLost();
+      if (error.status == 404) {
+        if (folder.hasPendingAsk(requestId)) _acknowledgedAsks.add(requestId);
+        return null;
+      }
+      return error.message;
+    } catch (error) {
+      return describeFailure(error);
+    } finally {
+      _settlingAsks.remove(requestId);
+      _notifyNow();
+    }
+  }
+
   Future<String?> setPermission(PermissionChoice choice) async {
     final previous = folder.permission;
     final DeniaApi api;
@@ -788,6 +825,7 @@ class ChatController extends ChangeNotifier {
 
   void _notifyNow() {
     if (_disposed) return;
+    _acknowledgedAsks.removeWhere((id) => !folder.hasPendingAsk(id));
     _notifyTimer?.cancel();
     _notifyTimer = null;
     notifyListeners();

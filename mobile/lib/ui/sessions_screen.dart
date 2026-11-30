@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/constants.dart';
 import '../core/format.dart';
 import '../models/server.dart';
 import '../models/session.dart';
@@ -21,8 +22,19 @@ class SessionsScreen extends StatefulWidget {
 }
 
 class _SessionsScreenState extends State<SessionsScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
   bool _creating = false;
+  bool _searchOpen = false;
+  String _query = '';
   String? _projectFilter;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
 
   ProjectRecord? get _selectedProject {
     final id = _projectFilter;
@@ -54,6 +66,20 @@ class _SessionsScreenState extends State<SessionsScreen> {
     return widget.app.catalog?.labelOf(selection) ?? selection.model;
   }
 
+  bool _matchesQuery(
+    SessionSummary session,
+    List<ProjectRecord> projects,
+  ) {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final project = _projectFor(session, projects)?.title ?? session.cwdName;
+    final model = _modelLabel(session) ?? '';
+    return session.displayTitle.toLowerCase().contains(q) ||
+        (session.excerpt ?? '').toLowerCase().contains(q) ||
+        project.toLowerCase().contains(q) ||
+        model.toLowerCase().contains(q);
+  }
+
   static String _dayBucket(DateTime time) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -65,6 +91,23 @@ class _SessionsScreenState extends State<SessionsScreen> {
     return '更早';
   }
 
+  void _toggleSearch() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _searchOpen = !_searchOpen;
+      if (!_searchOpen) {
+        _searchController.clear();
+        _query = '';
+        _searchFocus.unfocus();
+      }
+    });
+    if (_searchOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFocus.requestFocus();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -74,100 +117,199 @@ class _SessionsScreenState extends State<SessionsScreen> {
         final sessions = [...widget.app.sessions]
           ..sort((a, b) => b.sortTime.compareTo(a.sortTime));
         final selected = _selectedProject;
-        final filtered = selected == null
+        final byProject = selected == null
             ? sessions
             : sessions
                   .where((session) => _inProject(session, selected))
                   .toList(growable: false);
+        final filtered = _query.trim().isEmpty
+            ? byProject
+            : byProject
+                  .where((session) => _matchesQuery(session, projects))
+                  .toList(growable: false);
+
         final projectCounts = <String, int>{};
         for (final session in sessions) {
           final project = _projectFor(session, projects);
           if (project == null) continue;
           projectCounts[project.id] = (projectCounts[project.id] ?? 0) + 1;
         }
+        final runningCount = filtered
+            .where((s) => widget.app.isRunning(s.id))
+            .length;
+        final targetProjectTitle =
+            selected?.title ?? widget.app.defaultProject?.title ?? '默认工作区';
+
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: context.deniaSystemUi,
           child: Scaffold(
             backgroundColor: Colors.transparent,
-            floatingActionButton: FloatingActionButton.extended(
-              onPressed: _creating
-                  ? null
-                  : () => _newSession(projectId: selected?.id),
-              backgroundColor: context.deniaText,
-              foregroundColor: context.deniaBg,
-              elevation: 2,
-              highlightElevation: 0,
-              icon: _creating
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: context.deniaBg,
-                      ),
-                    )
-                  : const Icon(Icons.add_rounded, size: 20),
-              label: const Text('新会话'),
-            ),
             body: DeniaBackdrop(
-              child: SafeArea(
-                bottom: false,
-                child: RefreshIndicator(
-                  onRefresh: widget.app.refreshSessions,
-                  color: context.deniaText,
-                  backgroundColor: context.deniaSurface,
-                  child: CustomScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      SliverToBoxAdapter(
-                        child: _HomeHeader(
-                          serverLabel: widget.app.activeServer?.label,
-                          connected: widget.app.online,
-                          usingRelay: widget.app.usingRelay,
-                          busy: widget.app.sessionsLoading,
-                          onRefresh: widget.app.refreshSessions,
-                          onSettings: () => _showSettings(context),
-                        ),
-                      ),
-                      SliverToBoxAdapter(
-                        child: _HomeTitle(
-                          count: filtered.length,
-                          project: selected,
-                        ),
-                      ),
-                      if (projects.length > 1)
-                        SliverToBoxAdapter(
-                          child: _ProjectFilterBar(
-                            projects: projects,
-                            counts: projectCounts,
-                            allCount: sessions.length,
-                            selectedId: selected?.id,
-                            onSelect: (id) {
-                              if (id == selected?.id) return;
-                              HapticFeedback.selectionClick();
-                              setState(() => _projectFilter = id);
-                            },
-                          ),
-                        ),
-                      if (widget.app.lastError != null)
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                            child: _ErrorStrip(
-                              message: widget.app.lastError!,
-                              onRetry: () {
-                                widget.app.clearLastError();
-                                widget.app.refreshSessions();
-                              },
-                              onClose: widget.app.clearLastError,
+              heroGlow: sessions.isEmpty,
+              child: Stack(
+                children: [
+                  SafeArea(
+                    bottom: false,
+                    child: RefreshIndicator(
+                      onRefresh: widget.app.refreshSessions,
+                      color: context.deniaText,
+                      backgroundColor: context.deniaLayer2,
+                      child: CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _SessionsTopBar(
+                              serverLabel: widget.app.activeServer?.label,
+                              connected: widget.app.online,
+                              usingRelay: widget.app.usingRelay,
+                              busy: widget.app.sessionsLoading,
+                              searchOpen: _searchOpen,
+                              onToggleSearch: _toggleSearch,
+                              onRefresh: widget.app.refreshSessions,
+                              onSettings: () => _showSettings(context),
                             ),
                           ),
-                        ),
-                      ..._buildFeed(context, filtered, projects, selected),
-                      const SliverToBoxAdapter(child: SizedBox(height: 112)),
-                    ],
+                          SliverToBoxAdapter(
+                            child: _SessionsTitleRow(
+                              count: filtered.length,
+                              runningCount: runningCount,
+                              project: selected,
+                            ),
+                          ),
+                          SliverToBoxAdapter(
+                            child: AnimatedSize(
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeOutCubic,
+                              alignment: Alignment.topCenter,
+                              child: _searchOpen
+                                  ? Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        12,
+                                        16,
+                                        0,
+                                      ),
+                                      child: InputSurface(
+                                        radius: 999,
+                                        frosted: false,
+                                        elevated: false,
+                                        focused: _searchFocus.hasFocus,
+                                        fillColor: context.deniaLayer2,
+                                        child: TextField(
+                                          controller: _searchController,
+                                          focusNode: _searchFocus,
+                                          onChanged: (value) =>
+                                              setState(() => _query = value),
+                                          style: const TextStyle(fontSize: 14),
+                                          cursorColor: context.deniaText,
+                                          decoration: InputDecoration(
+                                            isDense: true,
+                                            filled: false,
+                                            border: InputBorder.none,
+                                            enabledBorder: InputBorder.none,
+                                            focusedBorder: InputBorder.none,
+                                            hintText: '搜索会话标题、内容、项目或模型…',
+                                            prefixIcon: Icon(
+                                              Icons.search_rounded,
+                                              size: 18,
+                                              color: context.deniaTertiary,
+                                            ),
+                                            prefixIconConstraints:
+                                                const BoxConstraints(
+                                                  minWidth: 42,
+                                                  minHeight: 40,
+                                                ),
+                                            suffixIcon: _query.isEmpty
+                                                ? null
+                                                : IconButton(
+                                                    tooltip: '清除',
+                                                    onPressed: () {
+                                                      _searchController.clear();
+                                                      setState(
+                                                        () => _query = '',
+                                                      );
+                                                    },
+                                                    icon: Icon(
+                                                      Icons.close_rounded,
+                                                      size: 17,
+                                                      color: context.deniaMuted,
+                                                    ),
+                                                  ),
+                                            contentPadding:
+                                                const EdgeInsets.fromLTRB(
+                                                  0,
+                                                  10,
+                                                  12,
+                                                  10,
+                                                ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                          ),
+                          if (projects.length > 1)
+                            SliverToBoxAdapter(
+                              child: _ProjectIndexBar(
+                                projects: projects,
+                                counts: projectCounts,
+                                allCount: sessions.length,
+                                selectedId: selected?.id,
+                                onSelect: (id) {
+                                  if (id == selected?.id) return;
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _projectFilter = id);
+                                },
+                              ),
+                            ),
+                          if (widget.app.lastError != null)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  12,
+                                  16,
+                                  0,
+                                ),
+                                child: _ErrorStrip(
+                                  message: widget.app.lastError!,
+                                  onRetry: () {
+                                    widget.app.clearLastError();
+                                    widget.app.refreshSessions();
+                                  },
+                                  onClose: widget.app.clearLastError,
+                                ),
+                              ),
+                            ),
+                          ..._buildFeed(
+                            context,
+                            filtered,
+                            projects,
+                            selected,
+                          ),
+                          const SliverToBoxAdapter(
+                            child: SizedBox(height: 112),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: _BottomSessionDock(
+                      creating: _creating,
+                      projectTitle: targetProjectTitle,
+                      canPickProject: projects.length > 1,
+                      onPickProject: _pickProjectAndCreate,
+                      onCreate: () => _newSession(projectId: selected?.id),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -183,16 +325,22 @@ class _SessionsScreenState extends State<SessionsScreen> {
     ProjectRecord? selected,
   ) {
     if (widget.app.sessionsLoading && widget.app.sessions.isEmpty) {
-      return const [
+      return [
         SliverFillRemaining(
           hasScrollBody: false,
           child: Padding(
-            padding: EdgeInsets.only(bottom: 80),
+            padding: const EdgeInsets.only(bottom: 88),
             child: Center(
-              child: SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const DeniaInkMark(size: 28),
+                  const SizedBox(height: 14),
+                  Text(
+                    '正在同步桌面会话…',
+                    style: TextStyle(fontSize: 13, color: context.deniaMuted),
+                  ),
+                ],
               ),
             ),
           ),
@@ -205,6 +353,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
           hasScrollBody: false,
           child: _HomeEmpty(
             project: selected,
+            hasQuery: _query.trim().isNotEmpty,
+            onClearQuery: () {
+              _searchController.clear();
+              setState(() => _query = '');
+            },
             onCreate: () => _newSession(projectId: selected?.id),
           ),
         ),
@@ -217,7 +370,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     }
     final rows = <_FeedRow>[];
     for (final entry in buckets.entries) {
-      rows.add(_DayFeedRow(label: entry.key, count: entry.value.length));
+      rows.add(_DayFeedRow(label: entry.key));
       for (final session in entry.value) {
         final project = _projectFor(session, projects);
         rows.add(
@@ -226,7 +379,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
             running: widget.app.isRunning(session.id),
             projectLabel:
                 project?.title ??
-                (session.cwdName.isEmpty ? '默认项目' : session.cwdName),
+                (session.cwdName.isEmpty ? '默认工作区' : session.cwdName),
             modelLabel: _modelLabel(session),
           ),
         );
@@ -240,7 +393,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
             (context, index) {
               final row = rows[index];
               if (row is _DayFeedRow) {
-                return _DayHeader(label: row.label, count: row.count);
+                return _DayHeader(label: row.label);
               }
               final sessionRow = row as _SessionFeedRow;
               return _SessionCard(
@@ -271,56 +424,128 @@ class _SessionsScreenState extends State<SessionsScreen> {
     await widget.app.refreshSessions();
   }
 
-  Future<void> _newSession({String? projectId}) async {
+  Future<void> _pickProjectAndCreate() async {
     if (_creating) return;
+    final picked = await _askProject(context);
+    if (picked == null || !mounted) return;
+    await _createInProject(picked);
+  }
+
+  Future<String?> _askProject(BuildContext context) {
     final projects = widget.app.projects;
-    if (projectId == null && projects.length > 1) {
-      projectId = await showModalBottomSheet<String>(
-        context: context,
-        showDragHandle: true,
-        builder: (context) => SafeArea(
+    return showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 4, 20, 10),
-                child: Text(
-                  '在哪个项目里新建会话？',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                ),
+              _SheetTitleBar(
+                title: '选择工作区',
+                subtitle: '新会话将在所选项目目录中启动',
+                onClose: () => Navigator.pop(sheet),
               ),
               Flexible(
-                child: ListView(
+                child: ListView.separated(
                   shrinkWrap: true,
-                  children: [
-                    for (final project in projects)
-                      ListTile(
-                        leading: Icon(
-                          project.isDefault
-                              ? Icons.home_outlined
-                              : Icons.folder_outlined,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  itemCount: projects.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (context, index) {
+                    final project = projects[index];
+                    return Material(
+                      color: context.deniaRaised,
+                      borderRadius: BorderRadius.circular(16),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => Navigator.pop(sheet, project.id),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: context.deniaBorderSubtle,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                project.isDefault
+                                    ? Icons.home_work_outlined
+                                    : Icons.folder_outlined,
+                                size: 19,
+                                color: context.deniaText,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      project.title,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      project.dirs.isEmpty
+                                          ? '桌面默认目录'
+                                          : project.dirs.first,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: monoStyle(
+                                        context,
+                                        size: 11,
+                                        color: context.deniaMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: context.deniaTertiary,
+                              ),
+                            ],
+                          ),
                         ),
-                        title: Text(project.title),
-                        subtitle: Text(
-                          project.dirs.isEmpty ? '托管目录' : project.dirs.first,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                        onTap: () => Navigator.pop(context, project.id),
                       ),
-                  ],
+                    );
+                  },
                 ),
               ),
             ],
           ),
         ),
-      );
+      ),
+    );
+  }
+
+  Future<void> _newSession({String? projectId}) async {
+    if (_creating) return;
+    final projects = widget.app.projects;
+    if (projectId == null && projects.length > 1) {
+      projectId = await _askProject(context);
       if (projectId == null || !mounted) return;
     } else {
       projectId ??= widget.app.defaultProject?.id;
     }
+    await _createInProject(projectId);
+  }
+
+  Future<void> _createInProject(String? projectId) async {
+    if (_creating) return;
+    HapticFeedback.lightImpact();
     setState(() => _creating = true);
     final session = await widget.app.createSession(projectId: projectId);
     if (!mounted) return;
@@ -338,43 +563,65 @@ class _SessionsScreenState extends State<SessionsScreen> {
     BuildContext context,
     SessionSummary session,
   ) async {
-    final confirmed = await showModalBottomSheet<bool>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                session.displayTitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SheetTitleBar(
+                title: session.displayTitle,
+                subtitle: 'ID · ${session.shortId}',
+                onClose: () => Navigator.pop(sheet),
               ),
-              subtitle: Text(
-                session.shortId,
-                style: monoStyle(context, size: 11),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  children: [
+                    _SheetActionTile(
+                      icon: Icons.copy_rounded,
+                      title: '复制会话 ID',
+                      subtitle: session.id,
+                      monoSubtitle: true,
+                      onTap: () => Navigator.pop(sheet, 'copy'),
+                    ),
+                    const SizedBox(height: 8),
+                    _SheetActionTile(
+                      icon: Icons.delete_outline_rounded,
+                      title: '删除会话',
+                      subtitle: '从桌面端永久移除该对话记录',
+                      danger: true,
+                      onTap: () => Navigator.pop(sheet, 'delete'),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: Icon(Icons.delete_outline, color: context.deniaDanger),
-              title: Text('删除会话', style: TextStyle(color: context.deniaDanger)),
-              subtitle: const Text('会话日志会从电脑上删除，无法恢复'),
-              onTap: () => Navigator.pop(context, true),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
-    if (confirmed != true || !context.mounted) return;
-    final ok = await widget.app.deleteSession(session.id);
-    if (!context.mounted) return;
-    if (!ok) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(widget.app.lastError ?? '删除失败')));
+    if (action == null || !context.mounted) return;
+    if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text: session.id));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('会话 ID 已复制')));
+      }
+      return;
+    }
+    if (action == 'delete') {
+      final ok = await widget.app.deleteSession(session.id);
+      if (!context.mounted) return;
+      if (!ok) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(widget.app.lastError ?? '删除失败')));
+      }
     }
   }
 
@@ -382,62 +629,59 @@ class _SessionsScreenState extends State<SessionsScreen> {
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 2, 20, 8),
-              child: Text(
-                '电脑',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SheetTitleBar(
+                title: '已连接电脑与设置',
+                onClose: () => Navigator.pop(sheet),
               ),
-            ),
-            for (final server in widget.app.servers)
-              ListTile(
-                leading: Icon(
-                  widget.app.activeServer?.serverId == server.serverId
-                      ? Icons.computer_rounded
-                      : Icons.computer_outlined,
-                ),
-                title: Text(server.label),
-                subtitle: Text(
-                  server.fingerprint ?? server.shortId,
-                  style: monoStyle(context, size: 11),
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   children: [
-                    if (widget.app.activeServer?.serverId == server.serverId)
-                      Icon(Icons.check, size: 18, color: context.deniaMuted),
-                    IconButton(
-                      tooltip: '解除配对',
-                      onPressed: () =>
-                          Navigator.pop(context, 'unpair:${server.serverId}'),
-                      icon: Icon(
-                        Icons.link_off_rounded,
-                        size: 18,
-                        color: context.deniaMuted,
+                    for (final server in widget.app.servers) ...[
+                      _WorkstationManageCard(
+                        server: server,
+                        active:
+                            widget.app.activeServer?.serverId ==
+                            server.serverId,
+                        usingRelay:
+                            widget.app.activeServer?.serverId ==
+                                server.serverId &&
+                            widget.app.usingRelay,
+                        onSelect: () =>
+                            Navigator.pop(sheet, 'switch:${server.serverId}'),
+                        onUnpair: () =>
+                            Navigator.pop(sheet, 'unpair:${server.serverId}'),
                       ),
+                      const SizedBox(height: 8),
+                    ],
+                    const SizedBox(height: 4),
+                    _SheetActionTile(
+                      icon: Icons.add_link_rounded,
+                      title: '添加或重新配对电脑',
+                      subtitle: '扫码、粘贴链接或输入 8 位配对码',
+                      onTap: () => Navigator.pop(sheet, 'add'),
+                    ),
+                    const SizedBox(height: 8),
+                    _SheetActionTile(
+                      icon: Icons.info_outline_rounded,
+                      title: '关于 Denia',
+                      subtitle: 'v$kAppVersion · 端到端加密远程连接',
+                      onTap: () => Navigator.pop(sheet, 'about'),
                     ),
                   ],
                 ),
-                onTap: () =>
-                    Navigator.pop(context, 'switch:${server.serverId}'),
               ),
-            ListTile(
-              leading: const Icon(Icons.add_link_rounded),
-              title: const Text('添加电脑'),
-              onTap: () => Navigator.pop(context, 'add'),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.info_outline),
-              title: const Text('关于 Denia'),
-              subtitle: const Text('Android 远程客户端'),
-              onTap: () => Navigator.pop(context, 'about'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -471,18 +715,21 @@ class _SessionsScreenState extends State<SessionsScreen> {
     final target = server;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialog) => AlertDialog(
         title: Text('解除与「${target.label}」的配对？'),
-        content: const Text('这台手机上的令牌会被删除，电脑端也会撤销该设备。'),
+        content: const Text('这台手机上的设备凭证会被清除，桌面端也会同步移除该移动设备。'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(dialog, false),
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: FilledButton.styleFrom(backgroundColor: context.deniaDanger),
-            child: const Text('解除'),
+            onPressed: () => Navigator.pop(dialog, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: context.deniaDanger,
+              foregroundColor: context.isDark ? DeniaTheme.darkBg : Colors.white,
+            ),
+            child: const Text('确认解除'),
           ),
         ],
       ),
@@ -494,12 +741,12 @@ class _SessionsScreenState extends State<SessionsScreen> {
   Future<void> _showAbout(BuildContext context) async {
     await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Row(
-          children: const [
-            DeniaLogo(size: 28, radius: 9),
+      builder: (dialog) => AlertDialog(
+        title: const Row(
+          children: [
+            DeniaLogo(size: 26),
             SizedBox(width: 10),
-            Text('Denia Mobile'),
+            Text('Denia'),
           ],
         ),
         content: Column(
@@ -507,23 +754,30 @@ class _SessionsScreenState extends State<SessionsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '在手机上远程调用电脑上的 Denia 代理。会话、模型、工具与审批都留在桌面端，手机负责查看与确认。',
+              'Denia 桌面端代理的移动延伸界面。代码仓库、模型调度、工具执行与安全沙箱始终运行在你的电脑上，手机端负责随时随地审阅与推进对话。',
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 13.5,
                 height: 1.6,
                 color: context.deniaMuted,
               ),
             ),
-            const SizedBox(height: 12),
-            Text('版本 0.1.0', style: monoStyle(context, size: 11.5)),
-            const SizedBox(height: 4),
-            Text('协议：REMOTE-ACCESS v2', style: monoStyle(context, size: 11.5)),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: const [
+                _SubtlePill(label: 'v$kAppVersion'),
+                _SubtlePill(label: 'Remote v2'),
+                _SubtlePill(label: 'X25519 + AES-GCM'),
+              ],
+            ),
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('好'),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog),
+            style: FilledButton.styleFrom(minimumSize: const Size(76, 40)),
+            child: const Text('知道了'),
           ),
         ],
       ),
@@ -531,12 +785,14 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 }
 
-class _HomeHeader extends StatelessWidget {
-  const _HomeHeader({
+class _SessionsTopBar extends StatelessWidget {
+  const _SessionsTopBar({
     required this.serverLabel,
     required this.connected,
     required this.usingRelay,
     required this.busy,
+    required this.searchOpen,
+    required this.onToggleSearch,
     required this.onRefresh,
     required this.onSettings,
   });
@@ -545,72 +801,104 @@ class _HomeHeader extends StatelessWidget {
   final bool connected;
   final bool usingRelay;
   final bool busy;
+  final bool searchOpen;
+  final VoidCallback onToggleSearch;
   final VoidCallback onRefresh;
   final VoidCallback onSettings;
 
   @override
   Widget build(BuildContext context) {
-    final statusColor = connected ? context.deniaMuted : context.deniaDanger;
     final statusDot = connected ? context.deniaSuccess : context.deniaDanger;
-    final mode = usingRelay ? '私有中继' : '远程';
+    final routeTag = usingRelay ? '中继' : '直连';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
       child: Row(
         children: [
-          const DeniaLogo(size: 28, radius: 9),
+          const DeniaLogo(size: 26),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Text(
-                  'Denia',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.2,
-                    height: 1.2,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    Container(
-                      width: 5,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: statusDot,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        serverLabel == null ? '未连接' : '$serverLabel · $mode',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          height: 1.2,
-                          color: statusColor,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Material(
+                color: context.deniaHoverFill,
+                shape: const StadiumBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onSettings,
+                  customBorder: const StadiumBorder(),
+                  child: Container(
+                    height: 34,
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    decoration: ShapeDecoration(
+                      shape: StadiumBorder(
+                        side: BorderSide(
+                          color: context.deniaBorderSubtle,
+                          width: 0.8,
                         ),
                       ),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: statusDot,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            serverLabel ?? '未连接电脑',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: -0.1,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          '· $routeTag',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: context.deniaTertiary,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 15,
+                          color: context.deniaTertiary,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ],
+              ),
             ),
           ),
-          _HomeAction(
+          const SizedBox(width: 6),
+          _CircleIconKey(
+            icon: searchOpen ? Icons.close_rounded : Icons.search_rounded,
+            tooltip: '搜索会话',
+            active: searchOpen,
+            onTap: onToggleSearch,
+          ),
+          const SizedBox(width: 4),
+          _CircleIconKey(
             icon: Icons.refresh_rounded,
-            tooltip: '刷新',
+            tooltip: '刷新列表',
             busy: busy,
             onTap: busy ? null : onRefresh,
           ),
-          const SizedBox(width: 8),
-          _HomeAction(
-            icon: Icons.tune_rounded,
+          const SizedBox(width: 4),
+          _CircleIconKey(
+            icon: Icons.more_horiz_rounded,
             tooltip: '电脑与设置',
             onTap: onSettings,
           ),
@@ -620,46 +908,50 @@ class _HomeHeader extends StatelessWidget {
   }
 }
 
-class _HomeAction extends StatelessWidget {
-  const _HomeAction({
+class _CircleIconKey extends StatelessWidget {
+  const _CircleIconKey({
     required this.icon,
     required this.tooltip,
     required this.onTap,
     this.busy = false,
+    this.active = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
   final bool busy;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
     return Tooltip(
       message: tooltip,
       child: SizedBox(
-        width: 40,
-        height: 40,
-        child: InputSurface(
-          radius: 20,
-          child: Material(
-            color: Colors.transparent,
-            borderRadius: BorderRadius.circular(20),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onTap,
-              child: Center(
-                child: busy
-                    ? SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: context.deniaMuted,
-                        ),
-                      )
-                    : Icon(icon, size: 19, color: context.deniaMuted),
-              ),
+        width: 36,
+        height: 36,
+        child: Material(
+          color: active ? context.deniaText : context.deniaHoverFill,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: Center(
+              child: busy
+                  ? SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: context.deniaText,
+                      ),
+                    )
+                  : Icon(
+                      icon,
+                      size: 18,
+                      color: active ? context.deniaBg : context.deniaMuted,
+                    ),
             ),
           ),
         ),
@@ -668,55 +960,72 @@ class _HomeAction extends StatelessWidget {
   }
 }
 
-class _HomeTitle extends StatelessWidget {
-  const _HomeTitle({required this.count, required this.project});
+class _SessionsTitleRow extends StatelessWidget {
+  const _SessionsTitleRow({
+    required this.count,
+    required this.runningCount,
+    required this.project,
+  });
 
   final int count;
+  final int runningCount;
   final ProjectRecord? project;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 26, 16, 0),
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  project?.title ?? '会话',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 30,
-                    height: 1.08,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -1.1,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  project == null ? '继续电脑上的工作' : '这个项目里的会话',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.3,
-                    color: context.deniaMuted,
-                  ),
-                ),
-              ],
+            child: Text(
+              project?.title ?? '会话',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 28,
+                height: 1.12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.7,
+              ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 2),
-            child: Text(
-              '$count 个',
-              style: TextStyle(
-                fontSize: 10.5,
-                color: context.deniaFaint,
-                fontFeatures: const [FontFeature.tabularFigures()],
+          const SizedBox(width: 8),
+          if (runningCount > 0) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: ShapeDecoration(
+                color: context.deniaHoverFill,
+                shape: StadiumBorder(
+                  side: BorderSide(color: context.deniaBorder, width: 0.8),
+                ),
               ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const DeniaInkMark(size: 12),
+                  const SizedBox(width: 5),
+                  Text(
+                    '$runningCount 运行中',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: context.deniaText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Text(
+            '$count',
+            style: monoStyle(
+              context,
+              size: 12.5,
+              color: context.deniaTertiary,
             ),
           ),
         ],
@@ -725,8 +1034,8 @@ class _HomeTitle extends StatelessWidget {
   }
 }
 
-class _ProjectFilterBar extends StatelessWidget {
-  const _ProjectFilterBar({
+class _ProjectIndexBar extends StatelessWidget {
+  const _ProjectIndexBar({
     required this.projects,
     required this.counts,
     required this.allCount,
@@ -745,15 +1054,15 @@ class _ProjectFilterBar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: SizedBox(
-        height: 32,
+        height: 34,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           itemCount: projects.length + 1,
-          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          separatorBuilder: (_, _) => const SizedBox(width: 7),
           itemBuilder: (context, index) {
             if (index == 0) {
-              return _ProjectChip(
+              return _ProjectTab(
                 label: '全部',
                 count: allCount,
                 selected: selectedId == null,
@@ -761,7 +1070,7 @@ class _ProjectFilterBar extends StatelessWidget {
               );
             }
             final project = projects[index - 1];
-            return _ProjectChip(
+            return _ProjectTab(
               label: project.title,
               count: counts[project.id] ?? 0,
               selected: selectedId == project.id,
@@ -774,8 +1083,8 @@ class _ProjectFilterBar extends StatelessWidget {
   }
 }
 
-class _ProjectChip extends StatelessWidget {
-  const _ProjectChip({
+class _ProjectTab extends StatelessWidget {
+  const _ProjectTab({
     required this.label,
     required this.count,
     required this.selected,
@@ -790,38 +1099,44 @@ class _ProjectChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? context.deniaText : Colors.transparent,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? Colors.transparent : context.deniaBorder,
-          width: 0.5,
-        ),
-      ),
+      color: selected ? context.deniaText : context.deniaHoverFill,
+      shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11),
+        customBorder: const StadiumBorder(),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          decoration: ShapeDecoration(
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: selected
+                    ? context.deniaText
+                    : context.deniaBorderSubtle,
+                width: 0.8,
+              ),
+            ),
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   color: selected ? context.deniaBg : context.deniaMuted,
                 ),
               ),
               const SizedBox(width: 5),
               Text(
                 '$count',
-                style: TextStyle(
-                  fontSize: 9.5,
+                style: monoStyle(
+                  context,
+                  size: 11,
                   color: selected
-                      ? context.deniaBg.withValues(alpha: 0.62)
-                      : context.deniaFaint,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                      ? context.deniaBg.withValues(alpha: 0.65)
+                      : context.deniaTertiary,
                 ),
               ),
             ],
@@ -835,10 +1150,9 @@ class _ProjectChip extends StatelessWidget {
 sealed class _FeedRow {}
 
 class _DayFeedRow extends _FeedRow {
-  _DayFeedRow({required this.label, required this.count});
+  _DayFeedRow({required this.label});
 
   final String label;
-  final int count;
 }
 
 class _SessionFeedRow extends _FeedRow {
@@ -856,43 +1170,21 @@ class _SessionFeedRow extends _FeedRow {
 }
 
 class _DayHeader extends StatelessWidget {
-  const _DayHeader({required this.label, required this.count});
+  const _DayHeader({required this.label});
 
   final String label;
-  final int count;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Row(
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.2,
-              color: context.deniaMuted,
-            ),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Divider(
-              height: 0.5,
-              color: context.deniaBorder.withValues(alpha: 0.65),
-            ),
-          ),
-          const SizedBox(width: 9),
-          Text(
-            '$count',
-            style: TextStyle(
-              fontSize: 9.5,
-              color: context.deniaFaint,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: context.deniaTertiary,
+        ),
       ),
     );
   }
@@ -920,21 +1212,26 @@ class _SessionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final excerpt = session.excerpt?.trim().replaceAll(RegExp(r'\s+'), ' ');
     final hasExcerpt = excerpt != null && excerpt.isNotEmpty;
+    final effort = session.lastSelection?.reasoningEffort;
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Material(
-        color: context.deniaSurface,
+        color: running ? context.deniaLayer2 : context.deniaSurface,
         borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onLongPress: onActions,
           child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 13, 10, 9),
+            padding: const EdgeInsets.fromLTRB(15, 13, 10, 13),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
-                color: context.deniaBorder.withValues(alpha: 0.85),
-                width: 0.5,
+                color: running
+                    ? context.deniaBorderStrong
+                    : context.deniaBorderSubtle,
+                width: 0.8,
               ),
             ),
             child: Column(
@@ -943,15 +1240,8 @@ class _SessionCard extends StatelessWidget {
                 Row(
                   children: [
                     if (running) ...[
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: context.deniaSuccess,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 7),
+                      const DeniaInkMark(size: 15),
+                      const SizedBox(width: 8),
                     ],
                     Expanded(
                       child: Text(
@@ -961,106 +1251,103 @@ class _SessionCard extends StatelessWidget {
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
-                          height: 1.3,
-                          letterSpacing: -0.15,
+                          height: 1.25,
+                          letterSpacing: -0.2,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    if (running)
-                      Text(
-                        '运行中',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: context.deniaSuccess,
-                        ),
-                      )
-                    else
-                      Text(
-                        relativeTime(session.sortTime),
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: context.deniaFaint,
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  hasExcerpt ? excerpt : '还没有消息',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    height: 1.5,
-                    color: hasExcerpt ? context.deniaMuted : context.deniaFaint,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.folder_outlined,
-                            size: 12,
-                            color: context.deniaFaint,
-                          ),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              projectLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: context.deniaFaint,
-                              ),
-                            ),
-                          ),
-                          if (modelLabel != null) ...[
-                            const SizedBox(width: 12),
-                            Icon(
-                              Icons.auto_awesome,
-                              size: 11,
-                              color: context.deniaFaint,
-                            ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                modelLabel!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  color: context.deniaFaint,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                    const SizedBox(width: 8),
+                    Text(
+                      running ? '运行中' : relativeTime(session.sortTime),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: running ? FontWeight.w500 : FontWeight.w400,
+                        color: running
+                            ? context.deniaSuccess
+                            : context.deniaTertiary,
                       ),
                     ),
+                    const SizedBox(width: 2),
                     SizedBox(
                       width: 28,
-                      height: 28,
+                      height: 24,
                       child: IconButton(
                         tooltip: '会话操作',
                         padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 28,
-                          height: 28,
-                        ),
                         visualDensity: VisualDensity.compact,
                         onPressed: onActions,
                         icon: Icon(
                           Icons.more_horiz_rounded,
-                          size: 17,
-                          color: context.deniaFaint,
+                          size: 16,
+                          color: context.deniaTertiary,
                         ),
                       ),
                     ),
+                  ],
+                ),
+                if (hasExcerpt) ...[
+                  const SizedBox(height: 5),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Text(
+                      excerpt,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.46,
+                        color: context.deniaMuted,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.folder_outlined,
+                      size: 12.5,
+                      color: context.deniaTertiary,
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        projectLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: context.deniaTertiary,
+                        ),
+                      ),
+                    ),
+                    if (modelLabel != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '·',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: context.deniaFaint,
+                          ),
+                        ),
+                      ),
+                      if (effort != null && effort.isNotEmpty) ...[
+                        DeniaEffortMeter(effort: effort, height: 10),
+                        const SizedBox(width: 5),
+                      ],
+                      Flexible(
+                        child: Text(
+                          modelLabel!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: context.deniaTertiary,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -1072,64 +1359,464 @@ class _SessionCard extends StatelessWidget {
   }
 }
 
+class _BottomSessionDock extends StatelessWidget {
+  const _BottomSessionDock({
+    required this.creating,
+    required this.projectTitle,
+    required this.canPickProject,
+    required this.onPickProject,
+    required this.onCreate,
+  });
+
+  final bool creating;
+  final String projectTitle;
+  final bool canPickProject;
+  final VoidCallback onPickProject;
+  final VoidCallback onCreate;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+        child: InputSurface(
+            radius: 999,
+            padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Material(
+                    color: Colors.transparent,
+                    shape: const StadiumBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: canPickProject && !creating ? onPickProject : null,
+                      customBorder: const StadiumBorder(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.folder_outlined,
+                              size: 16,
+                              color: context.deniaMuted,
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                projectTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            if (canPickProject) ...[
+                              const SizedBox(width: 3),
+                              Icon(
+                                Icons.unfold_more_rounded,
+                                size: 15,
+                                color: context.deniaTertiary,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 40,
+                  child: FilledButton.icon(
+                    onPressed: creating ? null : onCreate,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      minimumSize: const Size(0, 40),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: creating
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: context.scheme.onPrimary,
+                            ),
+                          )
+                        : const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('新会话'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+    );
+  }
+}
+
+class _SheetTitleBar extends StatelessWidget {
+  const _SheetTitleBar({
+    required this.title,
+    required this.onClose,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 14, 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.25,
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.deniaTertiary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: '关闭',
+            onPressed: onClose,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 19,
+              color: context.deniaMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubtlePill extends StatelessWidget {
+  const _SubtlePill({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: ShapeDecoration(
+        color: context.deniaHoverFill,
+        shape: StadiumBorder(
+          side: BorderSide(color: context.deniaBorderSubtle, width: 0.8),
+        ),
+      ),
+      child: Text(
+        label,
+        style: monoStyle(context, size: 11, color: context.deniaMuted),
+      ),
+    );
+  }
+}
+
+class _WorkstationManageCard extends StatelessWidget {
+  const _WorkstationManageCard({
+    required this.server,
+    required this.active,
+    required this.usingRelay,
+    required this.onSelect,
+    required this.onUnpair,
+  });
+
+  final PairedServer server;
+  final bool active;
+  final bool usingRelay;
+  final VoidCallback onSelect;
+  final VoidCallback onUnpair;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: active ? context.deniaActiveFill : context.deniaRaised,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onSelect,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: active
+                  ? context.deniaBorderStrong
+                  : context.deniaBorderSubtle,
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.desktop_windows_rounded,
+                size: 19,
+                color: active ? context.deniaText : context.deniaMuted,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            server.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (active) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: ShapeDecoration(
+                              color: context.deniaSuccess.withValues(
+                                alpha: 0.12,
+                              ),
+                              shape: const StadiumBorder(),
+                            ),
+                            child: Text(
+                              usingRelay ? '当前 · 中继' : '当前在线',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w500,
+                                color: context.deniaSuccess,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      server.fingerprint ?? server.shortId,
+                      style: monoStyle(
+                        context,
+                        size: 11,
+                        color: context.deniaTertiary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '解除配对',
+                onPressed: onUnpair,
+                icon: Icon(
+                  Icons.link_off_rounded,
+                  size: 18,
+                  color: context.deniaMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetActionTile extends StatelessWidget {
+  const _SheetActionTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.danger = false,
+    this.monoSubtitle = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool danger;
+  final bool monoSubtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = danger ? context.deniaDanger : context.deniaText;
+    return Material(
+      color: danger
+          ? context.deniaDanger.withValues(alpha: 0.07)
+          : context.deniaRaised,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: danger
+                  ? context.deniaDanger.withValues(alpha: 0.24)
+                  : context.deniaBorderSubtle,
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: danger ? context.deniaDanger : context.deniaMuted,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: monoSubtitle
+                          ? monoStyle(
+                              context,
+                              size: 11,
+                              color: context.deniaTertiary,
+                            )
+                          : TextStyle(
+                              fontSize: 12,
+                              color: context.deniaMuted,
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: context.deniaTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _HomeEmpty extends StatelessWidget {
-  const _HomeEmpty({required this.project, required this.onCreate});
+  const _HomeEmpty({
+    required this.project,
+    required this.hasQuery,
+    required this.onClearQuery,
+    required this.onCreate,
+  });
 
   final ProjectRecord? project;
+  final bool hasQuery;
+  final VoidCallback onClearQuery;
   final VoidCallback onCreate;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 48, 32, 120),
+      padding: const EdgeInsets.fromLTRB(32, 48, 32, 130),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Container(
-            width: 54,
-            height: 54,
-            decoration: BoxDecoration(
-              color: context.deniaSurface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: context.deniaBorder.withValues(alpha: 0.85),
-                width: 0.5,
-              ),
-            ),
-            child: Icon(
-              project == null
-                  ? Icons.chat_bubble_outline_rounded
-                  : Icons.folder_open_rounded,
-              size: 23,
-              color: context.deniaMuted,
-            ),
-          ),
-          const SizedBox(height: 16),
+          if (hasQuery)
+            Icon(
+              Icons.search_off_rounded,
+              size: 36,
+              color: context.deniaTertiary,
+            )
+          else
+            const DeniaLogo(size: 46),
+          const SizedBox(height: 18),
           Text(
-            project == null ? '还没有会话' : '${project!.title} 还没有会话',
+            hasQuery
+                ? '没有匹配的会话'
+                : project == null
+                ? '开启一段新对话'
+                : '「${project!.title}」暂无会话',
             textAlign: TextAlign.center,
             style: const TextStyle(
-              fontSize: 17,
+              fontSize: 19,
               fontWeight: FontWeight.w600,
-              letterSpacing: -0.2,
+              letterSpacing: -0.35,
             ),
           ),
           const SizedBox(height: 6),
           Text(
-            project == null ? '在电脑上的项目里开始第一段工作。' : '在这个项目里开始第一段工作。',
+            hasQuery
+                ? '换个关键词试试，或清除搜索条件查看全部会话。'
+                : '连接已就绪，发起新对话即可调度桌面端 Denia 代理。',
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13,
               height: 1.55,
               color: context.deniaMuted,
             ),
           ),
-          const SizedBox(height: 18),
-          FilledButton.icon(
-            onPressed: onCreate,
-            icon: const Icon(Icons.add_rounded, size: 18),
-            label: const Text('新建会话'),
-          ),
+          const SizedBox(height: 20),
+          if (hasQuery)
+            OutlinedButton(
+              onPressed: onClearQuery,
+              child: const Text('清除搜索'),
+            )
+          else
+            FilledButton.icon(
+              onPressed: onCreate,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('新建会话'),
+            ),
         ],
       ),
     );
@@ -1150,19 +1837,28 @@ class _ErrorStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
       decoration: BoxDecoration(
-        color: context.deniaDanger.withValues(alpha: 0.07),
+        color: context.deniaDanger.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: context.deniaDanger.withValues(alpha: 0.25)),
+        border: Border.all(
+          color: context.deniaDanger.withValues(alpha: 0.24),
+          width: 0.8,
+        ),
       ),
       child: Row(
         children: [
+          Icon(
+            Icons.error_outline_rounded,
+            size: 16,
+            color: context.deniaDanger,
+          ),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               message,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.5,
                 color: context.deniaDanger,
                 height: 1.4,
               ),
@@ -1172,13 +1868,21 @@ class _ErrorStrip extends StatelessWidget {
             tooltip: '重试',
             visualDensity: VisualDensity.compact,
             onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded, size: 17),
+            icon: Icon(
+              Icons.refresh_rounded,
+              size: 17,
+              color: context.deniaDanger,
+            ),
           ),
           IconButton(
             tooltip: '关闭',
             visualDensity: VisualDensity.compact,
             onPressed: onClose,
-            icon: const Icon(Icons.close_rounded, size: 16),
+            icon: Icon(
+              Icons.close_rounded,
+              size: 16,
+              color: context.deniaDanger,
+            ),
           ),
         ],
       ),

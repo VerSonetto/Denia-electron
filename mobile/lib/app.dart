@@ -27,9 +27,21 @@ class AppShell extends StatelessWidget {
           AppPhase.online => SessionsScreen(app: app),
         };
         return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          switchInCurve: Curves.easeOut,
-          switchOutCurve: Curves.easeIn,
+          duration: const Duration(milliseconds: 260),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (widget, animation) {
+            return FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.018),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: widget,
+              ),
+            );
+          },
           child: KeyedSubtree(key: ValueKey(app.phase), child: child),
         );
       },

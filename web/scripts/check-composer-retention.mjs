@@ -36,6 +36,7 @@ const stubs = new Map([
     export async function saveComposer(scope, snapshot) { b.memory.set(scope, structuredClone(snapshot)); }
   `],
   ['api', `${prelude}
+    export class ApiError extends Error {}
     export async function getCatalog() { return { groups: [{ id: 'mock-provider', label: 'Mock', models: [{ id: 'mock-model', name: 'Mock', inputModalities: ['text'] }] }] }; }
     export async function getSettings() { return { namespaces: [] }; }
     export async function permissionCatalog() { return { modes: ['read-only', 'auto-edit', 'plan', 'full'] }; }

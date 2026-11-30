@@ -1,6 +1,5 @@
 import { memo } from 'react'
 import type { TranscriptNode } from '../../fold'
-import type { AskAnswer } from '../../types'
 import { UserMessageBubble } from '../UserMessageImages'
 import { IconSlashCommand } from '../icons'
 import { AssistantNode } from './AssistantNode'
@@ -18,8 +17,6 @@ export const NodeView = memo(function NodeView({
   onRewind,
   onFork,
   onLoopContinue,
-  onAskAnswer,
-  onAskCancel,
   showActions = false,
 }: {
   node: TranscriptNode
@@ -29,8 +26,6 @@ export const NodeView = memo(function NodeView({
   onFork?: (seq: number) => void
   /** 死循环提示行点「继续」:自动发送继续消息。 */
   onLoopContinue?: () => void
-  onAskAnswer?: (requestId: string, answers: AskAnswer[]) => void
-  onAskCancel?: (requestId: string) => void
   /** 已结束轮次的最后一条助手消息:显示复制/分支图标簇。 */
   showActions?: boolean
 }) {
@@ -74,7 +69,7 @@ export const NodeView = memo(function NodeView({
     case 'turn-end':
       return <TurnChrome node={node} cwd={cwd} onLoopContinue={onLoopContinue} />
     case 'tool':
-      return <ToolRow node={node} onAskAnswer={onAskAnswer} onAskCancel={onAskCancel} />
+      return <ToolRow node={node} />
     case 'compaction':
       return <CompactionRow node={node} />
     // 压缩中占位:不来自事件流,由发起压缩的前端状态挂载。

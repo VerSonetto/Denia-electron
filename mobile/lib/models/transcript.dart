@@ -1,4 +1,5 @@
 import '../core/json.dart';
+import 'ask.dart';
 import 'session.dart';
 
 enum AssistantBlockKind { text, reasoning, toolCall }
@@ -178,8 +179,11 @@ class ToolItem extends TranscriptItem {
   String args;
   ToolResultView? result;
   String liveOutput = '';
+  AskRequest? ask;
+  AskResolution? askResolution;
+  bool askClosed = false;
 
-  bool get isRunning => result == null;
+  bool get isRunning => result == null && askResolution == null && !askClosed;
   bool get hasExpandableBody =>
       args.trim().isNotEmpty || result != null || liveOutput.isNotEmpty;
 }
@@ -228,6 +232,11 @@ class TranscriptFolder {
 
   final Map<String, AssistantItem> _openAssistants = {};
   final Map<String, ToolItem> _tools = {};
+  final Map<String, ToolItem> _askTools = {};
+  final Map<String, AskRequest> _pendingAsks = {};
+
+  Iterable<AskRequest> get pendingAsks => _pendingAsks.values;
+  bool hasPendingAsk(String requestId) => _pendingAsks.containsKey(requestId);
 
   PendingApproval? pendingApproval;
   PermissionChoice? permission;
@@ -242,6 +251,8 @@ class TranscriptFolder {
     items.clear();
     _openAssistants.clear();
     _tools.clear();
+    _askTools.clear();
+    _pendingAsks.clear();
     pendingApproval = null;
     permission = null;
     selection = null;
@@ -354,6 +365,22 @@ class TranscriptFolder {
             : combined.substring(combined.length - 16000);
         item.seq = event.seq;
         return;
+      case 'ask-requested':
+        final ask = AskRequest.fromEvent(event);
+        if (ask == null || _askTools.containsKey(ask.id)) return;
+        final item = _tools[ask.callId] ??
+            _addOrphanTool(callId: ask.callId, seq: event.seq, name: 'ask');
+        _closeStreaming();
+        item.ask = ask;
+        _askTools[ask.id] = item;
+        _pendingAsks[ask.id] = ask;
+        return;
+      case 'ask-resolved':
+        final requestId = asString(data['request_id']);
+        _askTools[requestId]?.askResolution =
+            AskResolution.fromJson(data['resolution']);
+        _pendingAsks.remove(requestId);
+        return;
       case 'approval-asked':
         pendingApproval = PendingApproval(
           requestId: asString(data['request_id']),
@@ -400,6 +427,10 @@ class TranscriptFolder {
         return;
       case 'turn-end':
         running = false;
+        for (final id in _pendingAsks.keys) {
+          _askTools[id]?.askClosed = true;
+        }
+        _pendingAsks.clear();
         _closeStreaming();
         final notice = _turnEndNotice(data, event.seq);
         if (notice != null) items.add(notice);

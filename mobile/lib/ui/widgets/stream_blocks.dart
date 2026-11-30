@@ -1,20 +1,3 @@
-/// The two widgets that turn a raw model stream into readable output.
-///
-/// A reply reaches the phone as an arbitrary sequence of chunks; drawing them as
-/// they arrive is what makes a remote transcript feel cheap. Both widgets below
-/// put a pump between the stream and the paint, and choose the pump by what is
-/// actually being drawn:
-///
-/// * [StreamingMarkdown] reveals **Markdown body** at paragraph boundaries. A
-///   half-open fence or table makes the parser rewrite everything after the
-///   opening line, so revealing inside one would visibly edit text the reader has
-///   already read. The pump refuses to enter an unfinished block.
-///
-/// * [StreamingThinking] reveals **reasoning** character by character, because
-///   it is plain text with no block structure to protect — and the typewriter
-///   pace is exactly the signal that the model is still thinking. Its block also
-///   keeps a live summary line and its own scrolled viewport, so a long chain of
-///   thought never pushes the answer off screen.
 library;
 
 import 'dart:math' as math;
@@ -29,10 +12,6 @@ import '../stream_reveal.dart';
 import 'markdown_view.dart';
 
 /// Markdown body that reveals itself paragraph by paragraph while streaming.
-///
-/// Every newly revealed block fades up from 3px with a slight blur: the desktop
-/// console's "streaming paragraph in" gesture, which gives a block an arrival
-/// instead of letting it pop into place mid-sentence.
 class StreamingMarkdown extends StatefulWidget {
   const StreamingMarkdown({
     super.key,
@@ -120,13 +99,7 @@ class _StreamingMarkdownState extends State<StreamingMarkdown>
   }
 }
 
-/// The thinking block: a one-line summary that stays readable, and the full
-/// reasoning in its own scrolled box once opened.
-///
-/// Why a summary line rather than a spinner: a spinner says "busy", the last
-/// line says *what about*. The desktop console learned that the collapsed state
-/// should keep streaming the newest line under a moving glare, so the block reads
-/// as alive without forcing the full transcript of thought on the reader.
+/// Quiet collapsible reasoning trace evolved from Denia Desktop (`conversation.css`).
 class StreamingThinking extends StatefulWidget {
   const StreamingThinking({
     super.key,
@@ -136,11 +109,7 @@ class StreamingThinking extends StatefulWidget {
   });
 
   final String text;
-
-  /// Reasoning is still being produced.
   final bool streaming;
-
-  /// Measured thinking time from the stream; absent for history.
   final int? durationMs;
 
   @override
@@ -155,8 +124,6 @@ class _StreamingThinkingState extends State<StreamingThinking>
   late final StreamFollower _follower = StreamFollower(
     vsync: this,
     controller: _scroll,
-    // The box has no composer under it, so a landing reserve would just be a
-    // band of empty space at the bottom of the box.
     usesReserve: false,
     lineHeightPx: 22,
   );
@@ -178,8 +145,6 @@ class _StreamingThinkingState extends State<StreamingThinking>
     if (oldWidget.text != widget.text ||
         oldWidget.streaming != widget.streaming) {
       _accept(widget.text, widget.streaming);
-      // Streaming expands so the reader sees thought land; the moment it stops,
-      // an untouched block folds back down to its summary.
       if (oldWidget.streaming != widget.streaming && !_touched) {
         setState(() => _expanded = widget.streaming);
       }
@@ -211,8 +176,6 @@ class _StreamingThinkingState extends State<StreamingThinking>
     final now = elapsed.inMicroseconds / 1000;
     final dt = _lastMs == 0 ? 16.0 : (now - _lastMs).clamp(1.0, 64.0);
     _lastMs = now;
-    // Backpressure: when the box cannot keep up with the text, slow the text
-    // instead of letting the tail slide out of view.
     _pump.scale = _follower.scale;
     final changed = _pump.tick(
       dt,
@@ -232,7 +195,6 @@ class _StreamingThinkingState extends State<StreamingThinking>
     if (!_pump.pending) _ticker.stop();
   }
 
-  /// Summary under the title: what the model is saying right now.
   String get _summary {
     final live = widget.streaming ? lastStreamingLine(_visible ?? '') : '';
     if (live.isNotEmpty) return live;
@@ -249,32 +211,26 @@ class _StreamingThinkingState extends State<StreamingThinking>
     final canOpen = widget.text.trim().isNotEmpty;
     final title = widget.streaming ? '正在思考' : '思考';
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Material(
             color: Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
               onTap: canOpen
                   ? () => setState(() {
                       _touched = true;
                       _expanded = !_expanded;
                     })
                   : null,
+              borderRadius: BorderRadius.circular(10),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(2, 6, 2, 6),
+                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.auto_awesome_outlined,
-                      size: 14,
-                      color: widget.streaming
-                          ? context.deniaMuted
-                          : context.deniaFaint,
-                    ),
-                    const SizedBox(width: 7),
                     _ThinkingLabel(
                       title: title,
                       streaming: widget.streaming,
@@ -293,9 +249,9 @@ class _StreamingThinkingState extends State<StreamingThinking>
                         duration: const Duration(milliseconds: 180),
                         curve: Curves.easeOut,
                         child: Icon(
-                          Icons.expand_more_rounded,
-                          size: 15,
-                          color: context.deniaFaint,
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: context.deniaTertiary,
                         ),
                       ),
                     ],
@@ -310,29 +266,31 @@ class _StreamingThinkingState extends State<StreamingThinking>
             alignment: Alignment.topLeft,
             child: _expanded && canOpen
                 ? Padding(
-                    padding: const EdgeInsets.only(left: 21, top: 2),
+                    padding: const EdgeInsets.only(top: 4, left: 4),
                     child: Container(
                       constraints: const BoxConstraints(maxHeight: 260),
                       width: double.infinity,
                       decoration: BoxDecoration(
                         border: Border(
                           left: BorderSide(
-                            color: context.deniaBorder,
-                            width: 1,
+                            color: widget.streaming
+                                ? context.deniaBorderStrong
+                                : context.deniaBorder,
+                            width: 1.5,
                           ),
                         ),
                       ),
-                      padding: const EdgeInsets.only(left: 11),
                       child: SingleChildScrollView(
                         controller: _scroll,
+                        padding: const EdgeInsets.fromLTRB(12, 2, 4, 4),
                         child: SelectionArea(
                           child: Text(
                             _visible ?? '',
-                            style: monoStyle(
-                              context,
-                              size: 12,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.6,
                               color: context.deniaMuted,
-                            ).copyWith(height: 1.6),
+                            ),
                           ),
                         ),
                       ),
@@ -346,8 +304,6 @@ class _StreamingThinkingState extends State<StreamingThinking>
   }
 }
 
-/// Title of the thinking row; a live title carries a moving highlight so the
-/// block reads as working rather than as a stale label.
 class _ThinkingLabel extends StatelessWidget {
   const _ThinkingLabel({required this.title, required this.streaming});
 
@@ -357,21 +313,16 @@ class _ThinkingLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = TextStyle(
-      fontSize: 12,
+      fontSize: 12.5,
       height: 1.2,
       fontWeight: FontWeight.w500,
-      color: streaming ? context.deniaText : context.deniaMuted,
+      color: streaming ? context.deniaMuted : context.deniaTertiary,
     );
     if (!streaming) return Text(title, style: style);
     return _GlareText(text: title, style: style);
   }
 }
 
-/// A one-line mask that scrolls the newest characters into view.
-///
-/// A long thought line is wider than the row; keeping the left edge anchored
-/// would show the oldest words forever. The right fade tells the reader there is
-/// more text than fits without adding ellipsis noise mid-stream.
 class _ThinkingSummary extends StatelessWidget {
   const _ThinkingSummary({required this.text, required this.live});
 
@@ -381,13 +332,17 @@ class _ThinkingSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = TextStyle(
-      fontSize: 11.5,
-      height: 1.3,
-      color: live ? context.deniaMuted : context.deniaFaint,
-      fontFamily: 'monospace',
+      fontSize: 12,
+      height: 1.25,
+      color: live ? context.deniaTertiary : context.deniaFaint,
     );
     if (!live) {
-      return Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
     }
     return ShaderMask(
       shaderCallback: (bounds) => const LinearGradient(
@@ -400,18 +355,15 @@ class _ThinkingSummary extends StatelessWidget {
   }
 }
 
-/// Text with a highlight band sliding across it.
-///
-/// The band is drawn by masking a bright copy of the same string over the base
-/// colour, so the glyphs never move: only their brightness changes. That is the
-/// difference between "working" and "loading" — nothing reflows.
 class _GlareText extends StatefulWidget {
-  const _GlareText({required this.text, required this.style, this.tail = false});
+  const _GlareText({
+    required this.text,
+    required this.style,
+    this.tail = false,
+  });
 
   final String text;
   final TextStyle style;
-
-  /// Anchor to the end of the line instead of the start.
   final bool tail;
 
   @override
@@ -422,7 +374,7 @@ class _GlareTextState extends State<_GlareText>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 2400),
+    duration: const Duration(milliseconds: 2200),
   )..repeat();
 
   @override
@@ -435,6 +387,7 @@ class _GlareTextState extends State<_GlareText>
   Widget build(BuildContext context) {
     final base = widget.text;
     final align = widget.tail ? TextAlign.right : TextAlign.left;
+    final highlight = context.deniaText;
     final unmasked = Text(
       base,
       maxLines: 1,
@@ -450,14 +403,14 @@ class _GlareTextState extends State<_GlareText>
         return ShaderMask(
           shaderCallback: (bounds) => LinearGradient(
             colors: [
-              widget.style.color ?? const Color(0xFFFFFFFF),
-              const Color(0xFFFFFFFF),
-              widget.style.color ?? const Color(0xFFFFFFFF),
+              widget.style.color ?? highlight,
+              highlight,
+              widget.style.color ?? highlight,
             ],
             stops: [
-              math.max(0.0, 0.5 + shift * 0.5 - 0.22),
+              math.max(0.0, 0.5 + shift * 0.5 - 0.24),
               (0.5 + shift * 0.5).clamp(0.0, 1.0),
-              math.min(1.0, 0.5 + shift * 0.5 + 0.22),
+              math.min(1.0, 0.5 + shift * 0.5 + 0.24),
             ],
           ).createShader(bounds),
           blendMode: BlendMode.srcIn,
