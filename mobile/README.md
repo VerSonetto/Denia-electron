@@ -16,6 +16,10 @@ Denia 的 Android 远程客户端，用 Flutter 编写。手机通过桌面端�
 - 审批：`approval-asked` 卡片直接回到手机，支持允许一次 / 本会话允许 / 拒绝。
 - 权限档位：只读、自动编辑、计划、自动审批、完全访问；改动立即在桌面端生效。
 - 模型：读取 `/api/llm/catalog`，按会话选择模型，也可沿用桌面端默认。
+- `/命令`：输入 `/` 显示 `/plan`、`/compact`、`/goal` 和当前会话允许用户调用的技能。
+- 计划审批：在手机查看 Markdown 计划，提交批准、修订反馈或退出计划模式；审批结果在同一会话同步。
+- 目标模式：可创建或编辑目标和预算、暂停、恢复、清除，并查看宿主记录的迭代、用量和校验历史。
+- 上下文占用：圆环和详情使用与桌面端相同的宿主投影；会话事件、重连和回退会触发刷新。
 - 断线：SSE 指数退避重连；SSE 被中间层缓冲时改用 25 秒长轮询（服务端事件到达即返回），不再每 2–3 秒短轮询；连续失败会并行探测 LAN / 私有中继 / 隧道候选，首个通过身份校验的地址胜出；令牌被撤销时停止重试并回到配对页。
 - 重连：中继 WebSocket 从 300 ms 起退避（上限 8 s）；回到前台立即唤醒中继并重建 SSE，不等退避计时器。
 - 带宽：中继对 JSON / 文本响应按 `Accept-Encoding: gzip` 压缩后再加密，长会话历史和大目录明显少传字节。
@@ -62,8 +66,20 @@ flutter analyze
 flutter test
 flutter build apk --debug   # build/app/outputs/flutter-apk/app-debug.apk
 flutter build apk --release # build/app/outputs/flutter-apk/app-release.apk
-flutter build apk --release --split-per-abi  # 每 ABI 约 20–27MB
+flutter build apk --release --split-per-abi --split-debug-info=build/symbols  # 每 ABI 约 20–26MB
 ```
+
+Release 走 R8（`isMinifyEnabled` + `isShrinkResources`），规则在 `android/app/proguard-rules.pro`。
+混淆关闭，`--split-debug-info` 把 Dart 符号拆到 `build/symbols/`，崩溃栈需要 `flutter symbolize` 还原时用它。
+
+扫码默认用 mobile_scanner 内置的 MLKit 模型，装完即可扫码，不依赖 Google Play Services。
+如果愿意用「首次扫码时下载模型」换取每个 ABI 少 ~5MB，在 `android/gradle.properties` 里加一行：
+
+```properties
+dev.steenbakker.mobile_scanner.useUnbundled=true
+```
+
+代价是没有 GMS 的机型、或下载模型时断网，扫码会停在「等待下载」；此时仍可粘贴配对链接或手输配对码。
 
 > Windows 下如果 bash 直接调用 `flutter.bat` 出现 CRLF 错误，用
 > `cmd.exe /c` 包一层再执行。

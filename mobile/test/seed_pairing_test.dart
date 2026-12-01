@@ -45,7 +45,7 @@ void main() {
       expect(snapshot.activeServerId, 'abc123def456');
       expect(snapshot.servers, hasLength(1));
       final restored = snapshot.servers.single;
-      expect(restored.token, 'token-value');
+      expect(restored.token, server.token);
       expect(restored.clientId, 'client-id');
       expect(restored.label, 'DESKTOP-TEST');
       expect(restored.activeUrl, 'http://127.0.0.1:43656');

@@ -33,6 +33,12 @@ android {
             // Internal builds stay installable without extra setup. Replace
             // this with a real keystore before public distribution.
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }

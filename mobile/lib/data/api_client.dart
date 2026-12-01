@@ -7,7 +7,9 @@ import '../core/errors.dart';
 import '../core/json.dart';
 import '../models/ask.dart';
 import '../models/context_usage.dart';
+import '../models/goal.dart';
 import '../models/session.dart';
+import '../models/slash.dart';
 import 'sse.dart';
 
 /// HTTP + SSE client for one base URL and one device token.
@@ -170,6 +172,7 @@ class DeniaApi {
     String sessionId,
     String prompt, {
     ModelChoice? selection,
+    List<String> skills = const [],
   }) async {
     await _json(
       'POST',
@@ -177,6 +180,7 @@ class DeniaApi {
       body: {
         'prompt': prompt,
         if (selection != null) ...selection.toPromptJson(),
+        if (skills.isNotEmpty) 'skills': skills,
       },
     );
   }
@@ -216,15 +220,66 @@ class DeniaApi {
     return RewindResult.fromJson(body);
   }
 
+  Future<List<SlashEntry>> listSkills(String sessionId) async {
+    return SlashEntry.skillsFromJson(
+      await _json(
+        'GET',
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/skills',
+      ),
+    );
+  }
+
+  Future<SessionGoal?> getGoal(String sessionId) async {
+    return SessionGoal.fromView(
+      await _json(
+        'GET',
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/goal',
+      ),
+    );
+  }
+
+  Future<SessionGoal?> goalAction(
+    String sessionId,
+    String action, {
+    String? objective,
+    int? tokenBudget,
+    bool updateBudget = false,
+    ModelChoice? selection,
+    String? echoText,
+  }) async {
+    return SessionGoal.fromView(
+      await _json(
+        'POST',
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/goal',
+        body: {
+          'action': action,
+          if (objective != null) 'objective': objective,
+          if (updateBudget) 'tokenBudget': tokenBudget,
+          if (selection != null) ...selection.toPromptJson(),
+          if (echoText != null) 'echoText': echoText,
+        },
+      ),
+    );
+  }
+
   Future<void> answerApproval(
     String sessionId,
     String requestId,
-    String decision,
-  ) async {
+    String decision, {
+    PermissionChoice? executeMode,
+    ModelChoice? selection,
+    String? feedback,
+  }) async {
     await _json(
       'POST',
       '/api/sessions/${Uri.encodeComponent(sessionId)}/approvals/${Uri.encodeComponent(requestId)}',
-      body: {'decision': decision},
+      body: {
+        'decision': decision,
+        if (executeMode != null) 'executeMode': executeMode.wire,
+        if (selection != null) 'selection': selection.toPromptJson(),
+        if (feedback != null && feedback.trim().isNotEmpty)
+          'feedback': feedback.trim(),
+      },
     );
   }
 
@@ -238,7 +293,9 @@ class DeniaApi {
       'POST',
       '/api/sessions/${Uri.encodeComponent(sessionId)}/asks/${Uri.encodeComponent(requestId)}',
       body: {
-        'answers': cancel ? const [] : answers.map((answer) => answer.toJson()).toList(),
+        'answers': cancel
+            ? const []
+            : answers.map((answer) => answer.toJson()).toList(),
         if (cancel) 'cancel': true,
       },
     );
@@ -288,6 +345,7 @@ class DeniaApi {
       return describeFailure(error);
     }
   }
+
   Future<ContextUsage?> contextUsage(String sessionId) async {
     final body = await _json(
       'GET',
@@ -295,6 +353,7 @@ class DeniaApi {
     );
     return ContextUsage.fromJson(body);
   }
+
   Future<ModelCatalog> modelCatalog() async {
     return ModelCatalog.fromJson(await _json('GET', '/api/llm/catalog'));
   }

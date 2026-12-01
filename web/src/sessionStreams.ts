@@ -304,6 +304,10 @@ function deliver(
 ) {
   if (state.dead || gen !== state.generation) return
   state.lastFrameAt = now()
+  if ((envelope as { type: string }).type === 'session-rewound') {
+    reconnect(id, state)
+    return
+  }
   if (envelope.seq === state.cursor + 1) {
     state.cursor = envelope.seq
     for (const listener of state.listeners) listener.onEnvelope(envelope)

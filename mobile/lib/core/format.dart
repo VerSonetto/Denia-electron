@@ -21,6 +21,26 @@ String compactNumber(num? value) {
   return number.toStringAsFixed(0);
 }
 
+/// Token count for size readings: below 1K verbatim, then K / M, keeping one
+/// decimal below 100 of the scaled unit and whole numbers above it.
+String formatTokens(int value) {
+  String scaled(double candidate) {
+    if (candidate >= 100) return candidate.round().toString();
+    final tenths = (candidate * 10).round();
+    return tenths % 10 == 0
+        ? '${tenths ~/ 10}'
+        : (tenths / 10).toStringAsFixed(1);
+  }
+
+  if (value < 1000) return value.toString();
+  if (value < 1000000) {
+    final text = scaled(value / 1000);
+    // 999.5k and up would round to "1000k"; the next unit reads better.
+    return text == '1000' ? '1M' : '${text}k';
+  }
+  return '${scaled(value / 1000000)}M';
+}
+
 String collapseWhitespace(String text, {int max = 90}) {
   final collapsed = text.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (collapsed.length <= max) return collapsed;

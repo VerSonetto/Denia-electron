@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/errors.dart';
 import '../models/ask.dart';
 import '../models/session.dart';
+import '../models/slash.dart';
 import '../models/transcript.dart';
 import '../state/app_controller.dart';
 import '../state/chat_controller.dart';
@@ -19,7 +20,10 @@ import 'widgets/chat_header_bar.dart';
 import 'widgets/composer.dart';
 import 'widgets/context_ring.dart';
 import 'widgets/denia_logo.dart';
+import 'widgets/goal_sheet.dart';
 import 'widgets/model_picker.dart';
+import 'widgets/plan_review_sheet.dart';
+import 'widgets/slash_menu.dart';
 import 'widgets/tool_card.dart';
 import 'widgets/tool_group.dart';
 import 'widgets/transcript_items.dart';
@@ -49,6 +53,8 @@ class _ChatScreenState extends State<ChatScreen>
   Timer? _graceTimer;
   bool _graceElapsed = false;
   bool _approvalBusy = false;
+  bool _planSheetOpen = false;
+  ({int start, String query})? _activeSlash;
   bool _askSheetOpen = false;
   final Map<String, AskDraft> _askDrafts = {};
   bool _creatingSession = false;
@@ -78,6 +84,8 @@ class _ChatScreenState extends State<ChatScreen>
       unawaited(widget.app.ensureCatalog());
     }
     _chat.addListener(_onChatChanged);
+    _input.addListener(_onSlashChanged);
+    _focus.addListener(_onSlashChanged);
     _graceTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) setState(() => _graceElapsed = true);
     });
@@ -91,10 +99,82 @@ class _ChatScreenState extends State<ChatScreen>
     _chat.removeListener(_onChatChanged);
     _chat.dispose();
     _follower.dispose();
+    _input.removeListener(_onSlashChanged);
+    _focus.removeListener(_onSlashChanged);
     _input.dispose();
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onSlashChanged() {
+    final value = _input.value;
+    final token =
+        _focus.hasFocus &&
+            value.selection.isCollapsed &&
+            value.selection.isValid &&
+            value.composing.isCollapsed
+        ? activeSlashToken(value.text, value.selection.extentOffset)
+        : null;
+    if (token == _activeSlash) return;
+    final opening = token != null && _activeSlash == null;
+    setState(() => _activeSlash = token);
+    if (opening) unawaited(_chat.refreshSkills());
+  }
+
+  List<SlashEntry> get _slashMatches {
+    final token = _activeSlash;
+    if (token == null) return const [];
+    return matchSlashEntries(_chat.slashEntries, token.query);
+  }
+
+  Future<void> _pickSlash(SlashEntry entry) async {
+    final token = _activeSlash;
+    if (token == null) return;
+    HapticFeedback.selectionClick();
+    final caret = _input.selection.extentOffset.clamp(0, _input.text.length);
+    final tail = _input.text.substring(caret);
+    final suffix = RegExp(r'^[a-zA-Z0-9_-]*').firstMatch(tail)!.end;
+    final next = tail.substring(suffix);
+
+    if (entry.isImmediate) {
+      final before = _input.text.substring(0, token.start);
+      final merged = before.endsWith(' ') && next.startsWith(' ')
+          ? '$before${next.substring(1)}'
+          : '$before$next';
+      _input.value = TextEditingValue(
+        text: merged,
+        selection: TextSelection.collapsed(
+          offset: token.start.clamp(0, merged.length),
+        ),
+      );
+      final messenger = ScaffoldMessenger.of(context);
+      final error = await _chat.compactContext();
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text(error ?? '正在压缩会话上下文…')));
+      return;
+    }
+
+    final space = next.isEmpty || !RegExp(r'^\s').hasMatch(next) ? ' ' : '';
+    final text =
+        '${_input.text.substring(0, token.start)}/${entry.name}$space$next';
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(
+        offset: token.start + entry.name.length + 1 + space.length,
+      ),
+    );
+    _focus.requestFocus();
+  }
+
+  Future<void> _toggleGoalRun() async {
+    final goal = _chat.goal;
+    if (goal == null || _chat.goalBusy) return;
+    HapticFeedback.selectionClick();
+    final action = goal.status == 'active' ? 'pause' : 'resume';
+    final error = await _chat.changeGoal(action);
+    if (!mounted || error == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
   }
 
   void _onStickChanged(bool stick) {
@@ -294,6 +374,10 @@ class _ChatScreenState extends State<ChatScreen>
       builder: (context, _) {
         final connected = widget.app.online && _chat.loaded;
         final pendingAsks = _chat.pendingAsks.toList(growable: false);
+        final approval = _chat.pendingApproval;
+        final goal = _chat.goal;
+        final slashOpen = connected && _activeSlash != null;
+        final slashMatches = slashOpen ? _slashMatches : const <SlashEntry>[];
         final linked = widget.app.online && _chat.connected;
         final isEmptyHero =
             !_chat.loading && _chat.items.isEmpty && _chat.error == null;
@@ -351,9 +435,21 @@ class _ChatScreenState extends State<ChatScreen>
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (_chat.pendingApproval != null)
+                                if (goal != null && !slashOpen)
+                                  GoalEntry(
+                                    goal: goal,
+                                    busy: _chat.goalBusy,
+                                    onTap: _openGoal,
+                                    onToggle: _toggleGoalRun,
+                                  ),
+                                if (approval?.tool == 'exit_plan')
+                                  PlanReviewEntry(
+                                    approval: approval!,
+                                    onTap: () => _openPlan(approval),
+                                  )
+                                else if (approval != null)
                                   ApprovalCard(
-                                    approval: _chat.pendingApproval!,
+                                    approval: approval,
                                     busy: _approvalBusy,
                                     onDecide: _decideApproval,
                                   ),
@@ -363,6 +459,30 @@ class _ChatScreenState extends State<ChatScreen>
                                     pendingCount: pendingAsks.length,
                                     onTap: () => _openAsk(pendingAsks.first),
                                   ),
+                                AnimatedSize(
+                                  duration:
+                                      MediaQuery.disableAnimationsOf(context)
+                                      ? Duration.zero
+                                      : const Duration(milliseconds: 160),
+                                  curve: Curves.easeOutCubic,
+                                  alignment: Alignment.bottomCenter,
+                                  child: slashOpen
+                                      ? SlashCommandMenu(
+                                          entries: slashMatches,
+                                          query: _activeSlash!.query,
+                                          maxHeight:
+                                              (MediaQuery.sizeOf(context)
+                                                          .height -
+                                                      MediaQuery.viewInsetsOf(
+                                                        context,
+                                                      ).bottom -
+                                                      210)
+                                                  .clamp(124.0, 236.0),
+                                          onSelect: (entry) =>
+                                              unawaited(_pickSlash(entry)),
+                                        )
+                                      : const SizedBox(width: double.infinity),
+                                ),
                                 Composer(
                                   controller: _input,
                                   focusNode: _focus,
@@ -413,7 +533,21 @@ class _ChatScreenState extends State<ChatScreen>
 
   double _composerDockInset(BuildContext context) {
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
-    return (_chat.pendingApproval == null ? 146.0 : 372.0) +
+    final approval = _chat.pendingApproval;
+    final slashOpen = _activeSlash != null;
+    final matches = slashOpen ? _slashMatches.length : 0;
+    final slashHeight = !slashOpen
+        ? 0.0
+        : matches == 0
+        ? 60.0
+        : (26.0 + 54.0 * matches).clamp(80.0, 242.0);
+    return (approval == null
+            ? 146.0
+            : approval.tool == 'exit_plan'
+            ? 146.0 + PlanReviewEntry.dockExtentOf(context)
+            : 372.0) +
+        slashHeight +
+        (_chat.goal != null && !slashOpen ? GoalEntry.dockExtent : 0.0) +
         (_chat.pendingAsks.isEmpty ? 0.0 : AskEntry.dockExtentOf(context)) +
         safeBottom;
   }
@@ -588,7 +722,10 @@ class _ChatScreenState extends State<ChatScreen>
     return rows;
   }
 
-  List<_DisplayRow> _finishedProcessRows(List<TranscriptItem> process, int turn) {
+  List<_DisplayRow> _finishedProcessRows(
+    List<TranscriptItem> process,
+    int turn,
+  ) {
     final tools = process.whereType<ToolItem>().length;
     final messages = process
         .whereType<AssistantItem>()
@@ -704,6 +841,7 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Future<void> _send() async {
+    if (_chat.sending) return;
     final text = _input.text.trim();
     if (text.isEmpty) return;
     HapticFeedback.lightImpact();
@@ -716,6 +854,11 @@ class _ChatScreenState extends State<ChatScreen>
       if (_input.text.trim().isEmpty) _input.text = text;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(error)));
+      return;
+    }
+    final command = parseLeadingCommand(text);
+    if (command?.kind == 'goal' && command!.rest.isEmpty) {
+      await _openGoal(refresh: false);
       return;
     }
     _focus.requestFocus();
@@ -758,6 +901,62 @@ class _ChatScreenState extends State<ChatScreen>
     } finally {
       _askSheetOpen = false;
     }
+  }
+
+  Future<void> _openPlan(PendingApproval approval) async {
+    if (_planSheetOpen) return;
+    _planSheetOpen = true;
+    _focus.unfocus();
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        constraints: const BoxConstraints(maxWidth: 600),
+        builder: (context) => ListenableBuilder(
+          listenable: _chat,
+          builder: (context, _) => PlanReviewSheet(
+            approval: approval,
+            pending: _chat.pendingApproval?.requestId == approval.requestId,
+            currentModelLabel: _modelLabel(),
+            pickModel: _showModelPicker,
+            onDecision: (decision, mode, model, feedback) =>
+                _chat.answerApproval(
+                  decision,
+                  requestId: approval.requestId,
+                  executeMode: mode,
+                  executionModel: model,
+                  feedback: feedback,
+                ),
+            onExit: () async {
+              if (_chat.pendingApproval?.requestId != approval.requestId) {
+                return '该审批已结算';
+              }
+              final error = await _chat.setPermission(
+                PermissionChoice.autoEdit,
+              );
+              return error ?? await _chat.cancelTurn();
+            },
+          ),
+        ),
+      );
+    } finally {
+      _planSheetOpen = false;
+    }
+  }
+
+  Future<void> _openGoal({bool refresh = true}) async {
+    _focus.unfocus();
+    if (refresh) unawaited(_chat.refreshGoal());
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 600),
+      builder: (_) => GoalSheet(chat: _chat),
+    );
   }
 
   Future<void> _decideApproval(String decision) async {
@@ -812,6 +1011,13 @@ class _ChatScreenState extends State<ChatScreen>
                             '${_chat.permission.label} · ${_chat.permission.description}',
                         onTap: () => Navigator.pop(sheet, 'permission'),
                       ),
+                      const SizedBox(height: 8),
+                      _OptionCard(
+                        icon: Icons.flag_outlined,
+                        title: '会话目标',
+                        subtitle: _chat.goal?.statusLabel ?? '查看或设置目标',
+                        onTap: () => Navigator.pop(sheet, 'goal'),
+                      ),
                       if (_chat.contextUsage != null) ...[
                         const SizedBox(height: 8),
                         _OptionCard(
@@ -835,6 +1041,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (action == 'model') await _pickModel();
     if (action == 'permission') await _pickPermission();
     if (action == 'context') await _openContext();
+    if (action == 'goal') await _openGoal();
   }
 
   Future<void> _openContext() async {
@@ -846,19 +1053,25 @@ class _ChatScreenState extends State<ChatScreen>
       usage: usage,
       canCompact: !_chat.running && _chat.loaded,
       onCompact: _chat.compactContext,
+      updates: _chat,
+      readUsage: () => _chat.contextUsage,
+      readCanCompact: () => !_chat.running,
     );
   }
 
+  Future<ModelChoice?> _showModelPicker(BuildContext context) =>
+      showModelPicker(
+        context: context,
+        catalog: widget.app.catalog,
+        current: _chat.selection,
+        loader: ({bool force = false}) async {
+          final catalog = await widget.app.ensureCatalog(force: force);
+          return (catalog: catalog, error: widget.app.catalogError);
+        },
+      );
+
   Future<void> _pickModel() async {
-    final picked = await showModelPicker(
-      context: context,
-      catalog: widget.app.catalog,
-      current: _chat.selection,
-      loader: ({bool force = false}) async {
-        final catalog = await widget.app.ensureCatalog(force: force);
-        return (catalog: catalog, error: widget.app.catalogError);
-      },
-    );
+    final picked = await _showModelPicker(context);
     if (picked == null || !mounted) return;
     _chat.selectModel(picked);
   }
@@ -1074,10 +1287,7 @@ class _OptionCard extends StatelessWidget {
                               size: 11.5,
                               color: context.deniaTertiary,
                             )
-                          : TextStyle(
-                              fontSize: 12,
-                              color: context.deniaMuted,
-                            ),
+                          : TextStyle(fontSize: 12, color: context.deniaMuted),
                     ),
                   ],
                 ),
@@ -1469,11 +1679,7 @@ class _ChatBanner extends StatelessWidget {
             IconButton(
               onPressed: onClose,
               visualDensity: VisualDensity.compact,
-              icon: Icon(
-                Icons.close_rounded,
-                size: 15,
-                color: color,
-              ),
+              icon: Icon(Icons.close_rounded, size: 15, color: color),
             ),
         ],
       ),

@@ -294,6 +294,7 @@ export type SessionEvent =
       status: 'active' | 'paused' | 'budget-limited' | 'complete'
       targetId: string
     }
+  | { type: 'session-rewound' }
   | { type: 'command-run'; name: string; text: string }
   | { type: 'request-context'; turn: number; step: number; provider: string; model: string; context_window?: number }
   | {

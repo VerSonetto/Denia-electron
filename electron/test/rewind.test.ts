@@ -162,7 +162,7 @@ test('rewind closes a stale turn head in logs written before the reorder', () =>
   const after = store.read(header.id)!.events
   assert.deepEqual(
     after.map((event) => event.type),
-    ['user-message', 'turn-start', 'step-start', 'assistant-message', 'turn-end'],
+    ['user-message', 'turn-start', 'step-start', 'assistant-message', 'turn-end', 'session-rewound'],
   )
   // The same cut survives a fresh process reading the physical log.
   const reloaded = new SessionStore(home).read(header.id)!.events
@@ -243,6 +243,8 @@ test('HTTP rewind truncates the session log and restores the file', async () => 
     ).json()) as { changes: { path: string; action: string }[] }
     assert.deepEqual(diff.changes, [{ path: 'a.txt', action: 'restore' }])
 
+    const cursor = (await eventsOf(host, sessionId)).at(-1)!.seq
+    const follow = fetch(`${host.baseUrl}/api/sessions/${sessionId}/follow/poll?after=${cursor}&wait=2`)
     const response = await fetch(`${host.baseUrl}/api/sessions/${sessionId}/rewind`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -269,7 +271,10 @@ test('HTTP rewind truncates the session log and restores the file', async () => 
       ),
       false,
     )
-    assert.ok(events.every((event) => event.seq < firstSeq))
+    assert.ok(events.filter(event => event.type !== 'session-rewound').every(event => event.seq < firstSeq))
+    const batch = await (await follow).json() as { envelopes: Envelope[] }
+    assert.equal(batch.envelopes.at(-1)?.type, 'session-rewound')
+    assert.ok(batch.envelopes.at(-1)!.seq > cursor)
 
     // The log file itself was truncated: the last kept event is the one right
     // before the checkpoint, and new events resume from that seq.

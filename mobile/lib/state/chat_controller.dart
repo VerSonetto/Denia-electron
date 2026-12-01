@@ -10,7 +10,9 @@ import '../data/api_client.dart';
 import '../data/sse.dart';
 import '../models/ask.dart';
 import '../models/context_usage.dart';
+import '../models/goal.dart';
 import '../models/session.dart';
+import '../models/slash.dart';
 import '../models/transcript.dart';
 
 typedef ApiProvider = DeniaApi Function();
@@ -71,6 +73,16 @@ class ChatController extends ChangeNotifier {
   Timer? _sseProbe;
   bool _polling = false;
   ContextUsage? _contextUsage;
+  Future<void>? _contextRefresh;
+  bool _contextDirty = false;
+  SessionGoal? _goal;
+  bool _goalLoaded = false;
+  bool _goalBusy = false;
+  int _goalVersion = 0;
+  List<SlashEntry> _skills = const [];
+  Future<void>? _skillsRefresh;
+  Future<void>? _rewindReload;
+  int _snapshotVersion = 0;
   int _followGeneration = 0;
   int _followAttempt = 0;
   int _pollGeneration = 0;
@@ -86,12 +98,25 @@ class ChatController extends ChangeNotifier {
   /// Latest context occupancy for this session, or null when the host has
   /// not reported a window/usage pair yet.
   ContextUsage? get contextUsage => _contextUsage;
+  SessionGoal? get goal => _goal;
+  bool get goalLoaded => _goalLoaded;
+  bool get goalBusy => _goalBusy;
+  Iterable<SlashEntry> get slashEntries => [
+    ...SlashEntry.builtins,
+    ..._skills.where(
+      (skill) => !SlashEntry.builtins.any((entry) => entry.name == skill.name),
+    ),
+  ];
   String? get error => _error;
   List<TranscriptItem> get items => folder.items;
-  PendingApproval? get pendingApproval => folder.pendingApproval;
-  Iterable<AskRequest> get pendingAsks => folder.pendingAsks.where(
-    (ask) => !_acknowledgedAsks.contains(ask.id),
-  );
+  String? _submittedApprovalId;
+  PendingApproval? get pendingApproval {
+    final approval = folder.pendingApproval;
+    return approval?.requestId == _submittedApprovalId ? null : approval;
+  }
+
+  Iterable<AskRequest> get pendingAsks =>
+      folder.pendingAsks.where((ask) => !_acknowledgedAsks.contains(ask.id));
   bool isAskPending(String id) =>
       folder.hasPendingAsk(id) && !_acknowledgedAsks.contains(id);
   bool isAskSettling(String id) => _settlingAsks.contains(id);
@@ -140,6 +165,8 @@ class ChatController extends ChangeNotifier {
       _error = null;
       _notifyNow();
       unawaited(refreshContextUsage());
+      unawaited(refreshGoal());
+      unawaited(refreshSkills());
       _startFollow();
     } on ApiException catch (error) {
       _loading = false;
@@ -172,23 +199,98 @@ class ChatController extends ChangeNotifier {
   /// The host answers from its own event log, so this is cheap enough to call
   /// on every turn boundary; a failure keeps the previous reading rather than
   /// blanking the ring, because a stale number is more useful than none.
-  Future<void> refreshContextUsage() async {
-    if (_disposed) return;
-    final DeniaApi api;
+  Future<void> refreshContextUsage() {
+    if (_disposed) return Future<void>.value();
+    _contextDirty = true;
+    return _contextRefresh ??= Future<void>.microtask(() async {
+      try {
+        while (_contextDirty && !_disposed) {
+          _contextDirty = false;
+          final version = _snapshotVersion;
+          try {
+            final usage = await _apiProvider().contextUsage(sessionId);
+            if (_disposed || version != _snapshotVersion) continue;
+            if (usage == null && _contextUsage == null) continue;
+            _contextUsage = usage;
+            _notifyNow();
+          } catch (_) {
+            // Keep the last reading; connectivity is reported by follow.
+          }
+        }
+      } finally {
+        _contextRefresh = null;
+      }
+    });
+  }
+
+  Future<void> refreshSkills() {
+    if (_disposed) return Future<void>.value();
+    return _skillsRefresh ??= Future<void>.microtask(() async {
+      try {
+        _skills = await _apiProvider().listSkills(sessionId);
+        _notifyNow();
+      } catch (_) {
+        // Core commands remain available against older or offline hosts.
+      } finally {
+        _skillsRefresh = null;
+      }
+    });
+  }
+
+  Future<String?> refreshGoal() async {
+    if (_disposed || _goalBusy) return null;
+    final version = ++_goalVersion;
     try {
-      api = _apiProvider();
-    } catch (_) {
-      return;
+      final goal = await _apiProvider().getGoal(sessionId);
+      if (!_disposed && version == _goalVersion) {
+        _goal = goal;
+        _goalLoaded = true;
+        _notifyNow();
+      }
+      return null;
+    } on ApiException catch (error) {
+      if (error.isAuthFailure) _notifyAuthLost();
+      return error.message;
+    } catch (error) {
+      return describeFailure(error);
     }
+  }
+
+  Future<String?> changeGoal(
+    String action, {
+    String? objective,
+    int? tokenBudget,
+    bool updateBudget = false,
+    String? echoText,
+  }) async {
+    if (_disposed || _goalBusy) return '目标操作正在进行';
+    _goalBusy = true;
+    final version = ++_goalVersion;
+    _notifyNow();
     try {
-      final usage = await api.contextUsage(sessionId);
-      if (_disposed) return;
-      if (usage == null && _contextUsage == null) return;
-      _contextUsage = usage;
+      final goal = await _apiProvider().goalAction(
+        sessionId,
+        action,
+        objective: objective,
+        tokenBudget: tokenBudget,
+        updateBudget: updateBudget,
+        selection: selection,
+        echoText: echoText,
+      );
+      if (!_disposed && version == _goalVersion) {
+        _goal = goal;
+        _goalLoaded = true;
+      }
+      return null;
+    } on ApiException catch (error) {
+      if (error.isAuthFailure) _notifyAuthLost();
+      return error.message;
+    } catch (error) {
+      return describeFailure(error);
+    } finally {
+      _goalBusy = false;
       _notifyNow();
-    } catch (_) {
-      // Connectivity problems surface through the follow stream; a failed
-      // probe must not raise a second, contradictory error banner.
+      unawaited(refreshGoal());
     }
   }
 
@@ -202,9 +304,11 @@ class ChatController extends ChangeNotifier {
     }
     return api.compactSession(sessionId);
   }
+
   Future<void> loadOlder() async {
     if (_loading || !_hasMoreBefore || _oldestSeq <= 0) return;
     _loading = true;
+    final version = _snapshotVersion;
     _notifyNow();
     try {
       final api = _apiProvider();
@@ -213,6 +317,7 @@ class ChatController extends ChangeNotifier {
         before: _oldestSeq,
         limit: 200,
       );
+      if (_disposed || version != _snapshotVersion) return;
       for (final raw in page.events) {
         final envelope = SessionEnvelope.fromJson(raw);
         if (envelope == null) continue;
@@ -232,13 +337,15 @@ class ChatController extends ChangeNotifier {
     } catch (error) {
       _error = describeFailure(error);
     } finally {
-      _loading = false;
-      _notifyNow();
+      if (version == _snapshotVersion) {
+        _loading = false;
+        _notifyNow();
+      }
     }
   }
 
   Future<String?> send(String text) async {
-    final prompt = text.trim();
+    var prompt = text.trim();
     if (prompt.isEmpty) return '消息不能为空';
     if (_sending) return null;
     final DeniaApi api;
@@ -250,6 +357,47 @@ class ChatController extends ChangeNotifier {
     _sending = true;
     _notifyNow();
     try {
+      final command = parseLeadingCommand(prompt);
+      if (command != null) {
+        switch (command.kind) {
+          case 'compact':
+            if (command.rest.isNotEmpty) return '/compact 不接受参数';
+            return await compactContext();
+          case 'goal':
+            final rest = command.rest;
+            if (rest.isEmpty) return await refreshGoal();
+            final sub = rest.split(RegExp(r'\s+')).first;
+            if (sub == 'pause' || sub == 'resume' || sub == 'clear') {
+              if (rest != sub) return '/goal $sub 不接受其他参数';
+              return await changeGoal(sub, echoText: prompt);
+            }
+            if (sub == 'edit') {
+              final objective = rest.substring(sub.length).trim();
+              if (objective.isEmpty) return '请输入新的目标内容';
+              return await changeGoal(
+                'edit',
+                objective: objective,
+                echoText: prompt,
+              );
+            }
+            return await changeGoal('set', objective: rest, echoText: prompt);
+          case 'plan':
+            if (permission != PermissionChoice.plan) {
+              final error = await setPermission(PermissionChoice.plan);
+              if (error != null) return error;
+            }
+            if (command.rest.isEmpty) return null;
+            prompt = command.rest;
+        }
+      }
+      if (prompt.contains('/')) await refreshSkills();
+      final skills = collectSkillTokens(prompt, _skills);
+      Future<void> postPrompt() => api.sendPrompt(
+        sessionId,
+        prompt,
+        selection: selection,
+        skills: skills,
+      );
       if (folder.running) {
         try {
           await api.steer(sessionId, prompt);
@@ -257,7 +405,7 @@ class ChatController extends ChangeNotifier {
           // The turn ended between the UI snapshot and the request. Fall back
           // to a normal prompt instead of dropping the message.
           if (error.status == 409) {
-            await api.sendPrompt(sessionId, prompt, selection: selection);
+            await postPrompt();
             folder.running = true;
           } else {
             rethrow;
@@ -265,7 +413,7 @@ class ChatController extends ChangeNotifier {
         }
       } else {
         try {
-          await api.sendPrompt(sessionId, prompt, selection: selection);
+          await postPrompt();
         } on ApiException catch (error) {
           if (error.status == 409) {
             await api.steer(sessionId, prompt);
@@ -384,8 +532,22 @@ class ChatController extends ChangeNotifier {
     }
   }
 
-  Future<void> _reloadAfterRewind() async {
+  Future<void> _reloadAfterRewind() =>
+      _rewindReload ??= Future<void>.microtask(() async {
+        try {
+          await _resetAndReload();
+        } finally {
+          _rewindReload = null;
+        }
+      });
+
+  Future<void> _resetAndReload() async {
     if (_disposed) return;
+    _snapshotVersion += 1;
+    _goalVersion += 1;
+    _contextUsage = null;
+    _goal = null;
+    _goalLoaded = false;
     _followGeneration += 1;
     _pollGeneration += 1;
     _sseProbe?.cancel();
@@ -399,6 +561,7 @@ class ChatController extends ChangeNotifier {
     final follow = _followSub;
     _followSub = null;
     await follow?.cancel();
+    if (_disposed) return;
     _polling = false;
     _connected = false;
     _envelopes.clear();
@@ -420,33 +583,44 @@ class ChatController extends ChangeNotifier {
     await load();
   }
 
-  Future<String?> answerApproval(String decision) async {
-    final approval = folder.pendingApproval;
-    if (approval == null) return null;
-    final DeniaApi api;
-    try {
-      api = _apiProvider();
-    } catch (error) {
-      return describeFailure(error);
+  Future<String?> answerApproval(
+    String decision, {
+    String? requestId,
+    PermissionChoice? executeMode,
+    ModelChoice? executionModel,
+    String? feedback,
+  }) async {
+    final approval = pendingApproval;
+    if (approval == null ||
+        (requestId != null && requestId != approval.requestId)) {
+      return '该审批已结算';
     }
-    folder.pendingApproval = null;
-    _notifyNow();
     try {
-      await api.answerApproval(sessionId, approval.requestId, decision);
+      await _apiProvider().answerApproval(
+        sessionId,
+        approval.requestId,
+        decision,
+        executeMode: executeMode,
+        selection: executionModel,
+        feedback: feedback,
+      );
+      if (folder.pendingApproval?.requestId == approval.requestId) {
+        _submittedApprovalId = approval.requestId;
+      }
+      if (decision == 'allow-once' && executionModel != null) {
+        _explicitSelection = executionModel;
+      }
+      _notifyNow();
       return null;
     } on ApiException catch (error) {
-      if (error.isAuthFailure) {
-        _notifyAuthLost();
-        return error.message;
-      }
-      if (error.status != 404) {
-        folder.pendingApproval = approval;
+      if (error.isAuthFailure) _notifyAuthLost();
+      if (error.status == 404 &&
+          folder.pendingApproval?.requestId == approval.requestId) {
+        _submittedApprovalId = approval.requestId;
         _notifyNow();
       }
       return error.status == 404 ? '该审批已结算' : error.message;
     } catch (error) {
-      folder.pendingApproval = approval;
-      _notifyNow();
       return describeFailure(error);
     }
   }
@@ -456,12 +630,19 @@ class ChatController extends ChangeNotifier {
     List<AskAnswer> answers, {
     bool cancel = false,
   }) async {
-    if (_disposed || !isAskPending(requestId) || !_settlingAsks.add(requestId)) {
+    if (_disposed ||
+        !isAskPending(requestId) ||
+        !_settlingAsks.add(requestId)) {
       return null;
     }
     _notifyNow();
     try {
-      await _apiProvider().settleAsk(sessionId, requestId, answers, cancel: cancel);
+      await _apiProvider().settleAsk(
+        sessionId,
+        requestId,
+        answers,
+        cancel: cancel,
+      );
       if (folder.hasPendingAsk(requestId)) _acknowledgedAsks.add(requestId);
       return null;
     } on ApiException catch (error) {
@@ -605,18 +786,27 @@ class ChatController extends ChangeNotifier {
       }
     }
     if (envelope.seq > _lastSeq) _lastSeq = envelope.seq;
+    if (const {
+      'turn-end',
+      'request-context',
+      'user-message',
+      'assistant-message',
+      'tool-result',
+      'args-cleared',
+      'compaction-summary',
+      'compaction-failed',
+      'permission-mode',
+      'permission-selection',
+    }.contains(envelope.type)) {
+      unawaited(refreshContextUsage());
+    }
+    if (envelope.type == 'goal' || envelope.type == 'turn-end') {
+      unawaited(refreshGoal());
+    }
     switch (envelope.type) {
       case 'assistant-chunk':
       case 'tool-output-chunk':
         _notifySoon();
-        return;
-      case 'turn-end':
-      case 'compaction-summary':
-      case 'compaction-failed':
-        // The anchor moves only when a turn settles or a compaction lands, so
-        // these are the two moments worth a round trip.
-        _notifyNow();
-        unawaited(refreshContextUsage());
         return;
       default:
         _notifyNow();
@@ -656,6 +846,7 @@ class ChatController extends ChangeNotifier {
             _error = null;
             _resetWatchdog(generation);
             _armSseProbe(generation);
+            _refreshLiveProjections();
             _notifyNow();
           },
         )
@@ -701,7 +892,16 @@ class ChatController extends ChangeNotifier {
     if (asString(payload['type']) == 'hb') return;
     final envelope = SessionEnvelope.fromJson(payload);
     if (envelope == null) return;
+    if (envelope.type == 'session-rewound' && envelope.seq > _lastSeq) {
+      unawaited(_reloadAfterRewind());
+      return;
+    }
     _ingestEnvelope(envelope);
+  }
+
+  void _refreshLiveProjections() {
+    unawaited(refreshContextUsage());
+    unawaited(refreshGoal());
   }
 
   void _armSseProbe(int generation) {
@@ -729,8 +929,7 @@ class ChatController extends ChangeNotifier {
     _reconnect = null;
     _watchdog?.cancel();
     _watchdog = null;
-    _connected = true;
-    _error = null;
+    _connected = false;
     _notifyNow();
     unawaited(_pollLoop(generation));
   }
@@ -752,15 +951,22 @@ class ChatController extends ChangeNotifier {
         final started = DateTime.now();
         final result = await api.pollSessionEvents(sessionId, after: _lastSeq);
         if (generation != _pollGeneration) return;
+        final reconnected = !_connected;
         _connected = true;
         failures = 0;
-        if (_error != null) {
+        if (_error != null || reconnected) {
           _error = null;
           _notifyNow();
         }
+        if (reconnected) _refreshLiveProjections();
         for (final raw in result.envelopes) {
           final envelope = SessionEnvelope.fromJson(raw);
-          if (envelope != null) _ingestEnvelope(envelope);
+          if (envelope == null) continue;
+          if (envelope.type == 'session-rewound' && envelope.seq > _lastSeq) {
+            await _reloadAfterRewind();
+            return;
+          }
+          _ingestEnvelope(envelope);
         }
         // Long-poll returns as soon as an envelope exists; no fixed sleep.
         final elapsed = DateTime.now().difference(started);

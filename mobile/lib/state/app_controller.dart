@@ -553,6 +553,15 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
+    final probe = _apiFactory(candidate.url.toString(), null);
+    try {
+      final status = await probe.status();
+      if (status.serverId != server.serverId) {
+        throw TransportException('${candidate.url.host} 的身份与已配对电脑不一致');
+      }
+    } finally {
+      probe.dispose();
+    }
     final api = _apiFactory(candidate.url.toString(), server.token);
     try {
       final status = await api.status();

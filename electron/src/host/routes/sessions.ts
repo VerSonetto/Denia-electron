@@ -290,6 +290,10 @@ export async function handleSessionsApi(
       if (rest === '/permission' && method === 'PUT') {
         const body = await readJson(req)
         const mode = body.mode
+        if (mode === 'plan' && goalRuntime.read(sessionId)?.status === 'active') {
+          apiError(res, 409, 'goal/active', '请先暂停目标，再进入计划模式')
+          return
+        }
         if (mode === 'read-only' || mode === 'auto-edit' || mode === 'plan' || mode === 'full') {
           const next = stateFromLegacy(mode, driver.permissionStateOf(sessionId))
           store.append(sessionId, { type: 'permission-mode', mode })
@@ -484,7 +488,15 @@ export async function handleSessionsApi(
         }
         // Total is provider usage; parts estimate the same request surface
         // independently.
-        const parts = driver.contextUsage(sessionId)?.parts ?? []
+        const snapshot = driver.contextUsage(sessionId)
+        const parts = snapshot?.parts ?? []
+        const latestUsage = events.findLast(event => event.type === 'assistant-message' && event.usage)
+        const afterUsage = latestUsage?.seq ?? 0
+        const surfaceRewritten = events.some(event => event.seq > afterUsage && (
+          event.type === 'compaction-summary' || event.type === 'args-cleared' ||
+          (event.type === 'tool-result' && event.replaces !== undefined)
+        ))
+        const projectedTokens = surfaceRewritten && snapshot ? snapshot.totalTokens : pressure?.projectedTokens
         json(res, 200, {
           breakdown: {
             ...summarizeContextUsage(parts),
@@ -495,7 +507,7 @@ export async function handleSessionsApi(
             ...(pressure
               ? {
                   pressureTokens: pressure.anchorTokens,
-                  projectedTokens: pressure.projectedTokens,
+                  projectedTokens,
                 }
               : {}),
           },

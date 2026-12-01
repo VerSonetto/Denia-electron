@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/format.dart';
 import '../../models/context_usage.dart';
 import '../../theme.dart';
 
@@ -31,15 +32,6 @@ String _share(int tokens, int total) {
   final value = tokens / total * 100;
   if (value > 0 && value < 0.1) return '<0.1%';
   return '${value.toStringAsFixed(1)}%';
-}
-
-String _tokens(int value) {
-  String scaled(double candidate) => candidate >= 100
-      ? candidate.round().toString()
-      : (candidate * 10).round().toStringAsFixed(1);
-  if (value < 1000) return value.toString();
-  if (value < 1000000) return '${scaled(value / 1000)}k';
-  return '${scaled(value / 1000000)}M';
 }
 
 /// Percentage ring drawn next to the composer's send key (`40×40` tap target,
@@ -140,16 +132,35 @@ Future<void> showContextSheet(
   required ContextUsage usage,
   required Future<String?> Function() onCompact,
   required bool canCompact,
+  Listenable? updates,
+  ContextUsage? Function()? readUsage,
+  bool Function()? readCanCompact,
 }) {
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (sheetContext) => _ContextSheet(
-      usage: usage,
-      onCompact: onCompact,
-      canCompact: canCompact,
-    ),
+    builder: (sheetContext) {
+      Widget buildSheet() {
+        final current = readUsage == null ? usage : readUsage();
+        if (current == null) {
+          return const SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text('暂无上下文占用数据'),
+            ),
+          );
+        }
+        return _ContextSheet(
+          usage: current,
+          onCompact: onCompact,
+          canCompact: readCanCompact?.call() ?? canCompact,
+        );
+      }
+      return updates == null
+          ? buildSheet()
+          : ListenableBuilder(listenable: updates, builder: (_, _) => buildSheet());
+    },
   );
 }
 
@@ -269,7 +280,7 @@ class _ContextSheetState extends State<_ContextSheet> {
                             ),
                             const Spacer(),
                             Text(
-                              '~${_tokens(usage.usedTokens)} / ${_tokens(usage.windowTokens)}',
+                              '~${formatTokens(usage.usedTokens)} / ${formatTokens(usage.windowTokens)}',
                               style: monoStyle(
                                 context,
                                 size: 12,
@@ -347,7 +358,7 @@ class _ContextSheetState extends State<_ContextSheet> {
                                     ),
                                   ),
                                   Text(
-                                    _tokens(usage.parts[i].tokens),
+                                    formatTokens(usage.parts[i].tokens),
                                     style: monoStyle(
                                       context,
                                       size: 11.5,

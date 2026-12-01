@@ -209,6 +209,14 @@ test('session title, context breakdown and manual compaction', async () => {
       'summarized messages must leave the model surface',
     )
 
+    const afterCompact = await (await fetch(`${host.baseUrl}/api/sessions/${sessionId}/context-breakdown`)).json() as {
+      breakdown: { parts: { tokens: number }[] }
+      pressure: { projectedTokens: number }
+    }
+    assert.ok(afterCompact.pressure.projectedTokens > 0)
+    assert.equal(afterCompact.pressure.projectedTokens,
+      afterCompact.breakdown.parts.reduce((sum, part) => sum + part.tokens, 0))
+
     await prompt(host, sessionId, 'four')
     await waitFor(async () => {
       const current = await snapshot(host, sessionId)

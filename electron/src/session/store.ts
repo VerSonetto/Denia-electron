@@ -512,8 +512,10 @@ export class SessionStore {
     }
     // 截断之后，被砍掉的部分不再是"下一个 seq"的依据；帧全部作废。
     session.frames.length = 0
-    session.lastSeq = lastSeq ?? synthesizedSeq(session.events)
+    session.lastSeq = Math.max(session.lastSeq, lastSeq ?? synthesizedSeq(session.events))
     this.cache.delete(id)
+    this.append(id, { type: 'session-rewound' })
+    session.writer.flush()
     return { toSeq, toMessage: target.text, removedEvents }
   }
 
