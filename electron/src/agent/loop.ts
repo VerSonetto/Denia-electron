@@ -881,13 +881,16 @@ export class SessionDriver {
           })
         }
 
+        // Effective window can come from the model entry, not just the provider
+        // default; the context ring needs it for every request.
+        const requestWindow = contextWindowOf(provider, selection.model)
         const requestContext = append({
           type: 'request-context',
           turn,
           step,
           provider: selection.provider,
           model: selection.model,
-          ...(provider.defaultContextWindow ? { context_window: provider.defaultContextWindow } : {}),
+          ...(requestWindow ? { context_window: requestWindow } : {}),
         })
 
         const blocks: ContentBlock[] = []

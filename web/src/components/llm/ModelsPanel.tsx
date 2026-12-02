@@ -1,6 +1,6 @@
 /**
  * 模型目录子页:全部可路由模型的平铺视图。
- * - 搜索(150ms 防抖)/过滤(识图/思考/提供方)/多列排序(主键+模型 id 次键)
+ * - 搜索(150ms 防抖)/过滤(识图/思考/提供方)/多列排序(默认名称首字母,次级键同名序)
  * - 固定行高窗口化,行是 memo 叶子组件;点行打开所属提供方的编辑弹窗
  * - 目录加载失败与 per-provider failure 都 fail loud 展示
  */
@@ -125,7 +125,7 @@ export function ModelsPanel({
   const [visionOnly, setVisionOnly] = useState(false)
   const [thinkingOnly, setThinkingOnly] = useState(false)
   const [providerId, setProviderId] = useState<string>('all')
-  const [sortKey, setSortKey] = useState<CatalogSortKey>('provider')
+  const [sortKey, setSortKey] = useState<CatalogSortKey>('name')
   const [sortDir, setSortDir] = useState<CatalogSortDir>('asc')
   const searchRef = useRef<HTMLInputElement | null>(null)
 
@@ -297,7 +297,13 @@ export function ModelsPanel({
           activeDir={sortDir}
           onSort={onSort}
         />
-        <span className={`${styles.headName} ${styles.headCell}`}>{t('modelNameColumn')}</span>
+        <SortHeader
+          label={t('modelNameColumn')}
+          sortKey="name"
+          activeKey={sortKey}
+          activeDir={sortDir}
+          onSort={onSort}
+        />
         <span className={`${styles.headCaps} ${styles.headCell}`}>{t('thinkingColumn')}</span>
         <SortHeader
           label={t('contextWindowColumn')}

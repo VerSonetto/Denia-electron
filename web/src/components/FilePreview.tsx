@@ -17,9 +17,10 @@
  *   最经典的绕过方式，去掉这项即封死）；
  * - 保留 `allow-popups` 让文档里的 `target="_blank"` 链接仍能点开。
  *
- * 与之配套，服务端对预览资源另有三道独立防线（路径校验 / MIME 白名单 /
- * 严格 CSP 禁脚本，见 `electron/src/host/server.ts` 的预览路由）。前端 sandbox 与服务端
- * CSP 互相独立：任一层配漏，另一层仍在。
+ * 与之配套，服务端对预览资源另有三道独立防线（路径校验 / 浏览器资源 MIME
+ * 白名单 / 严格 CSP 禁脚本，见 `electron/src/host/preview.ts`）。CSS、图片、
+ * 字体、SVG、PDF 与媒体都能正常加载；脚本被两层同时禁掉。前端 sandbox 与
+ * 服务端 CSP 互相独立：任一层配漏，另一层仍在。
  *
  * # 相对引用为什么能工作
  *
@@ -31,11 +32,15 @@
  *
  * Markdown 没有「真实渲染」这回事——它必须先变成 DOM。项目已经有一套处理
  * 不可信 Markdown 的渲染器（[MarkdownText](../markdown/MarkdownText.tsx)：
- * 链接走协议白名单、图片只放行绝对 HTTP(S)、裸 HTML 当字面文本、KaTeX 不
- * 开 trusted commands）。直接复用它，不要另写一份 sanitize。
+ * 链接走协议白名单、图片默认只放行绝对 HTTP(S)、裸 HTML 当字面文本、KaTeX
+ * 不开 trusted commands）。直接复用它，不要另写一份 sanitize。
+ *
+ * 文件阅读器额外传入 `resolveImageUrl`：相对路径与根相对路径的图片会被解析
+ * 到同一个预览端点，所以 `docs/guide.md` 里的 `./img/a.png` 和 `/img/a.png`
+ * 都能显示；对话流不传这个回调，仍只允许远端 HTTP(S) 图片。
  */
 
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { t } from '../i18n'
 import * as api from '../api'
 import { MarkdownText } from '../markdown/MarkdownText'
@@ -76,12 +81,32 @@ export function FilePreview({ projectPath, file, name, content }: FilePreviewPro
     () => ({ code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes') }),
     [],
   )
+  const previewBase = useMemo(() => api.projectPreviewUrl(projectPath, file), [projectPath, file])
+  const projectBase = useMemo(() => api.projectPreviewUrl(projectPath, ''), [projectPath])
+  const resolveImageUrl = useCallback(
+    (raw: string): string | undefined => {
+      // Inline raster/SVG images are already self-contained; an <img> context
+      // cannot execute SVG scripts, and our CSP still blocks scripts.
+      if (/^data:image\//i.test(raw)) return raw
+      try {
+        const rootRelative = raw.startsWith('/') && !raw.startsWith('//')
+        const base = new URL(rootRelative ? projectBase : previewBase, window.location.href)
+        const resolved = new URL(rootRelative ? raw.slice(1) : raw, base)
+        return resolved.protocol === 'http:' || resolved.protocol === 'https:'
+          ? resolved.toString()
+          : undefined
+      } catch {
+        return undefined
+      }
+    },
+    [previewBase, projectBase],
+  )
   if (kind === null) return null
   if (kind === 'markdown') {
     return (
       <div className="file-preview file-preview-markdown" data-file-preview="markdown">
         <div className="markdown">
-          <MarkdownText text={content} labels={labels} />
+          <MarkdownText text={content} labels={labels} resolveImageUrl={resolveImageUrl} />
         </div>
       </div>
     )

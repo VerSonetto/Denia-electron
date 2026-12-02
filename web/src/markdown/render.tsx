@@ -31,6 +31,9 @@ export interface MarkdownCodeLabels {
   copiedLabel: string
 }
 
+/** Resolve one normalized Markdown image destination; return undefined to render alt text. */
+export type MarkdownImageResolver = (url: string) => string | undefined
+
 /** Localized chrome for a Markdown document. */
 export interface MarkdownLabels {
   code: MarkdownCodeLabels
@@ -112,6 +115,12 @@ export interface MarkdownRenderContext {
   readonly labels: MarkdownLabels
   /** Inside a blockquote's children: tables there always fill the quote's width. */
   readonly inBlockquote?: boolean
+  /**
+   * Optional owner-supplied image URL resolver. Conversation Markdown leaves
+   * this unset (remote HTTP(S) only); the file reader uses it to resolve
+   * relative/root-relative project images against the preview route.
+   */
+  readonly resolveImageUrl?: MarkdownImageResolver
   /** Reference targets visible to this pass. */
   readonly targets: ReferenceTargets
   /** Footnote identifiers in first-reference order; a footnote's number is its 1-based index here. */
@@ -247,7 +256,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case 'linkReference':
       return renderLinkReference(node, key, context)
     case 'image':
-      return renderImage(node.url, node.alt ?? '', key)
+      return renderImage(node.url, node.alt ?? '', key, context)
     case 'imageReference':
       return renderImageReference(node, key, context)
     case 'footnoteReference':
@@ -505,8 +514,15 @@ function inlineCodeHttpUrl(value: string): string | undefined {
   }
 }
 
-function renderImage(url: string, alt: string, key: Key): ReactNode {
-  const imageSrc = remoteImageUrl(sanitizeUrl(normalizeUri(url)))
+function renderImage(
+  url: string,
+  alt: string,
+  key: Key,
+  context: MarkdownRenderContext,
+): ReactNode {
+  const normalized = normalizeUri(url)
+  const imageSrc =
+    context.resolveImageUrl?.(normalized) ?? remoteImageUrl(sanitizeUrl(normalized))
   if (imageSrc === undefined) {
     return <span key={key} className="md-image-alt">{alt}</span>
   }
@@ -551,7 +567,7 @@ function renderImageReference(
 ): ReactNode {
   const definition = context.targets.definitions.get(node.identifier.toUpperCase())
   if (definition === undefined) return `![${node.alt ?? ''}${referenceSuffix(node)}`
-  return renderImage(definition.url, node.alt ?? '', key)
+  return renderImage(definition.url, node.alt ?? '', key, context)
 }
 
 function renderFootnoteReference(

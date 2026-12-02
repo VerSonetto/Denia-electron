@@ -1,6 +1,7 @@
 /** 模型目录的纯函数工具:平铺、过滤、排序、错误文本脱敏。 */
 
 import type { CatalogFilter, CatalogSortDir, CatalogSortKey, CatalogRow } from './types'
+import { compareModelNames } from '../../modelCatalog'
 import type { ModelCatalog } from '../../types'
 
 /** 把分组目录平铺为行(保持目录分组顺序,组内顺序原样)。 */
@@ -31,7 +32,7 @@ export function filterRows(rows: CatalogRow[], filter: CatalogFilter): CatalogRo
   })
 }
 
-/** 多列排序:主键 + 方向;模型 id 恒为次级键(稳定展示)。 */
+/** 多列排序:主键 + 方向;次级键统一按名称首字母,保证同主键内稳定展示。 */
 export function sortRows(
   rows: CatalogRow[],
   key: CatalogSortKey,
@@ -47,11 +48,13 @@ export function sortRows(
       const av = a.model.contextWindow ?? 0
       const bv = b.model.contextWindow ?? 0
       primary = av - bv
+    } else if (key === 'name') {
+      primary = compareModelNames(a.model, b.model)
     } else {
       primary = a.model.id.localeCompare(b.model.id, 'zh-Hans-CN', { numeric: true })
     }
     if (primary !== 0) return primary * sign
-    return a.model.id.localeCompare(b.model.id, 'zh-Hans-CN', { numeric: true })
+    return compareModelNames(a.model, b.model) || a.providerId.localeCompare(b.providerId)
   })
   return sorted
 }

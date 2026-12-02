@@ -96,6 +96,19 @@ export function resolveSessionReasoningEffort(
   return highestReasoningEffort(ids)
 }
 
+const MODEL_NAME_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' })
+
+/** 名称首字母升序(中文按拼音);同名按 id,保证同目录下顺序确定。 */
+export function compareModelNames(
+  left: { id: string; name?: string },
+  right: { id: string; name?: string },
+): number {
+  return (
+    MODEL_NAME_COLLATOR.compare(left.name?.trim() || left.id, right.name?.trim() || right.id) ||
+    MODEL_NAME_COLLATOR.compare(left.id, right.id)
+  )
+}
+
 export interface CatalogModelEntry {
   id: string
   name?: string

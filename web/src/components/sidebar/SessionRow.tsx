@@ -147,6 +147,7 @@ export function SessionRow({
           <button
             type="button"
             className="confirm-delete-btn"
+            autoFocus
             onClick={(event) => {
               event.stopPropagation()
               onConfirmDelete()

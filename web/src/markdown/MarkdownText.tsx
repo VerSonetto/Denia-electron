@@ -20,7 +20,9 @@ import {
   collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
   wrapBlockChildren,
 } from './render'
-import type { MarkdownLabels, MarkdownRenderContext, ReferenceTargets } from './render'
+import type {
+  MarkdownImageResolver, MarkdownLabels, MarkdownRenderContext, ReferenceTargets,
+} from './render'
 import { useParagraphReveal } from './paragraphReveal'
 import 'katex/dist/katex.min.css'
 
@@ -30,6 +32,7 @@ export type { MarkdownCodeLabels, MarkdownLabels } from './render'
 function renderSettled(
   text: string,
   labels: MarkdownLabels,
+  resolveImageUrl?: MarkdownImageResolver,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
@@ -37,6 +40,7 @@ function renderSettled(
   const context: MarkdownRenderContext = {
     streaming: false,
     labels,
+    ...(resolveImageUrl ? { resolveImageUrl } : {}),
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
@@ -66,8 +70,16 @@ class StreamingRenderer {
   private lastText: string | null = null
   private lastRendered: ReactNode[] = []
 
-  /** @param labels - Localized Markdown chrome baked into cached elements; the owner replaces the renderer when it changes. */
-  constructor(private readonly labels: MarkdownLabels) {}
+  /**
+   * @param labels - Localized Markdown chrome baked into cached elements; the
+   * owner replaces the renderer when it changes.
+   * @param resolveImageUrl - Optional file-preview image resolver; a new
+   * identity invalidates the cached stream because it changes image output.
+   */
+  constructor(
+    private readonly labels: MarkdownLabels,
+    private readonly resolveImageUrl?: MarkdownImageResolver,
+  ) {}
 
   /**
    * Render the current accumulated text. Idempotent per text value, so React
@@ -100,6 +112,7 @@ class StreamingRenderer {
       const frozenContext: MarkdownRenderContext = {
         streaming: true,
         labels: this.labels,
+        ...(this.resolveImageUrl ? { resolveImageUrl: this.resolveImageUrl } : {}),
         targets: frameTargets,
         footnoteOrder: this.frozenFootnoteOrder,
         footnoteCounts: this.frozenFootnoteCounts,
@@ -117,6 +130,7 @@ class StreamingRenderer {
     const tailContext: MarkdownRenderContext = {
       streaming: true,
       labels: this.labels,
+      ...(this.resolveImageUrl ? { resolveImageUrl: this.resolveImageUrl } : {}),
       targets: frameTargets,
       footnoteOrder: [...this.frozenFootnoteOrder],
       footnoteCounts: new Map(this.frozenFootnoteCounts),
@@ -144,16 +158,28 @@ class StreamingRenderer {
  * identity discards the streaming render cache mid-message.
  * @returns A GFM document with TeX math rendered through KaTeX; raw HTML,
  * relative links, and unsafe protocols are disabled, while absolute HTTP(S)
- * images render directly.
+ * images render directly. A file-preview caller may pass `resolveImageUrl` to
+ * additionally resolve relative/root-relative project images.
  */
-export const MarkdownText = memo(function MarkdownText({ text, streaming = false, labels }: {
+export const MarkdownText = memo(function MarkdownText({
+  text,
+  streaming = false,
+  labels,
+  resolveImageUrl,
+}: {
   text: string
   streaming?: boolean
   labels: MarkdownLabels
+  /**
+   * Optional file-preview resolver for relative/root-relative images.
+   * Conversation callers omit it, keeping remote-only image behavior.
+   */
+  resolveImageUrl?: MarkdownImageResolver
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
   const repairRef = useRef<HeadingRepair | null>(null)
   const streamLabelsRef = useRef<MarkdownLabels>(labels)
+  const streamResolverRef = useRef(resolveImageUrl)
   const containerRef = useRef<HTMLDivElement>(null)
   const animatedBlocks = useRef<WeakSet<HTMLElement>>(new WeakSet())
   const wasStreaming = useRef(streaming)
@@ -165,17 +191,23 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       streamRef.current = null
       repairRef.current = null
       // 定稿走全量修复:模型漏写的标题分隔空格与黏连的表格在这一遍统一还原。
-      return renderSettled(repairMalformedHeadings(text), labels)
+      return renderSettled(repairMalformedHeadings(text), labels, resolveImageUrl)
     }
-    if (streamRef.current === null || repairRef.current === null || streamLabelsRef.current !== labels) {
-      streamRef.current = new StreamingRenderer(labels)
+    if (
+      streamRef.current === null ||
+      repairRef.current === null ||
+      streamLabelsRef.current !== labels ||
+      streamResolverRef.current !== resolveImageUrl
+    ) {
+      streamRef.current = new StreamingRenderer(labels, resolveImageUrl)
       repairRef.current = new HeadingRepair()
       streamLabelsRef.current = labels
+      streamResolverRef.current = resolveImageUrl
     }
     // 修复后的文本不是原文的逐字前缀(拆分黏连会插入换行),增量解析器会因此
     // 重置冻结前缀。这是刻意取舍:拆分依赖后到的信息,只追加的方案做不到。
     return streamRef.current.render(repairRef.current.repair(displayText))
-  }, [displayText, live, labels])
+  }, [displayText, live, labels, resolveImageUrl])
   useLayoutEffect(() => {
     const container = containerRef.current
     if (!container) return

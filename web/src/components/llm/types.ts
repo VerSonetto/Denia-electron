@@ -61,7 +61,7 @@ export interface CatalogRow {
   model: CatalogModel
 }
 
-export type CatalogSortKey = 'provider' | 'id' | 'context'
+export type CatalogSortKey = 'provider' | 'name' | 'id' | 'context'
 export type CatalogSortDir = 'asc' | 'desc'
 
 export interface CatalogFilter {

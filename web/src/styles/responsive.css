@@ -703,10 +703,10 @@
   --composer-inset: 8px;
 }
 
-/* 极窄:左组(+ / 图标权限)已收窄,一行放得下就保持单行;真的放不下时
-   .prompt-bar 的 flex-wrap 会把发送链整组换到第二行靠右,发送键仍在卡片内。
-   不再用 flex-basis:100% 强行分成两行 —— 那会在 560px 左右把
-   "+ / 权限"孤零零留在第一行。 */
+/* 极窄:左组(+ / 图标权限)已收窄。手机端仍按上面的两行分组;
+   桌面窄容器(侧栏/审查面板占宽,视口 > 820)则不让发送链整体掉到
+   第二行 —— 模型组以 0 为基准吸收剩余空间,长模型名先省略,发送键
+   和固定控件留在原位。 */
 .session-layout[data-tight] .composer-left {
   flex: 1 1 auto;
 }
@@ -722,4 +722,31 @@
 
 .session-layout[data-tight] .composer-model-group .model-chip {
   max-width: 100%;
+}
+
+@media (min-width: 821px) {
+  /* 左组按内容宽度,右组从 0 开始吃剩余宽度;模型组是唯一可压缩段。 */
+  .session-layout[data-tight] .composer-left {
+    flex: 0 1 auto;
+  }
+
+  .session-layout[data-tight] .composer-right {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .session-layout[data-tight] .composer-model-group {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .session-layout[data-tight] .composer-model-group .model-menu-anchor {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .session-layout[data-tight] .composer-model-group .model-chip {
+    min-width: 0;
+    max-width: 100%;
+  }
 }

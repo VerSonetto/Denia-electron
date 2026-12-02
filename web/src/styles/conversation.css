@@ -362,6 +362,8 @@
 }
 
 .session-layout[data-phase='hero'] .conversation-scroll {
+  position: relative;
+  overflow: hidden;
   justify-content: center;
   /* hero 柔光:一团 #6187D8 8% 的柔光椭圆,安静垫在输入卡后面。 */
   background:
@@ -372,9 +374,45 @@
     );
 }
 
+/* 点阵场:一层很淡的像素网格,中心亮、边缘散开,只做背景不抢文字。
+   放在滚动容器上,避免用绝对定位撑出 hero 的滚动高度。 */
+.session-layout[data-phase='hero'] .conversation-scroll::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.8;
+  background:
+    radial-gradient(
+      ellipse 40% 34% at 50% 44%,
+      color-mix(in srgb, var(--label-primary) 7%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      circle,
+      color-mix(in srgb, var(--label-primary) 14%, transparent) 1px,
+      transparent 1.3px
+    );
+  background-size: auto, 20px 20px;
+  -webkit-mask-image: radial-gradient(
+    ellipse 58% 58% at 50% 46%,
+    #000 0 30%,
+    transparent 78%
+  );
+  mask-image: radial-gradient(
+    ellipse 58% 58% at 50% 46%,
+    #000 0 30%,
+    transparent 78%
+  );
+  animation: hero-field-breathe 10s var(--ease) infinite alternate;
+}
+
 /* hero 态:标题块不再撑满剩余空间,与输入框作为一个整体垂直居中。
    视觉上输入框是重心,标题悬在它上方,整组略偏上(52% 光斑处)。 */
 .session-layout[data-phase='hero'] .conversation-view {
+  position: relative;
+  z-index: 1;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -770,7 +808,7 @@
   color: var(--label-secondary);
 }
 
-/* ---- hero(新会话欢迎屏):logo + 标题一行,别的一概不要 ---- */
+/* ---- hero(新会话欢迎屏):像素字标 + 时段问候 ---- */
 
 .session-hero {
   display: flex;
@@ -779,20 +817,279 @@
   padding: 8px 4px 0;
 }
 
-/* hero 标题:26/32 wt500 主色,无渐变无副标题。 */
-.hero-headline {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  font-size: 26px;
-  line-height: 32px;
-  font-weight: 500;
-  color: var(--label-primary);
+/* 像素词标:用 5×7 点阵重新绘制的 DENIA,不复用侧栏的矢量词标。 */
+.hero-mark {
+  --hero-dot: 5px;
+  --hero-gap: 3px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin-bottom: 24px;
 }
 
-.hero-headline-text {
-  white-space: nowrap;
+.hero-mark::before {
+  content: '';
+  position: absolute;
+  inset: -44px -58px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--label-primary) 9%, transparent) 0%,
+    transparent 66%
+  );
+  pointer-events: none;
+  animation: hero-mark-halo 2.6s var(--ease) both;
+}
+
+.hero-mark-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: var(--hero-gap);
+  /* 硬边偏移影子,像点阵印刷的套色错位,给词标一点体积。 */
+  filter: drop-shadow(
+    4px 4px 0 color-mix(in srgb, var(--label-primary) 7%, transparent)
+  );
+  animation: hero-mark-appear 300ms ease-out both;
+}
+
+.hero-pixel {
+  --pixel-opacity: 0.74;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  animation: hero-pixel-assemble 2.6s var(--ease) var(--pixel-delay) both;
+}
+
+.hero-pixel-dot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--label-primary);
+  opacity: var(--pixel-opacity);
+}
+
+/* 落位后才挂上常驻波形。负延迟让每颗像素直接从不同相位开始,
+   不会出现“刚组装完先静止几秒”的空窗。 */
+.hero-mark-grid.is-idle .hero-pixel-dot {
+  animation: hero-pixel-idle 4.6s ease-in-out var(--pixel-idle-delay) infinite;
+}
+
+.hero-headline {
+  margin: 0;
+  font-size: 30px;
+  line-height: 1.25;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--label-primary);
+  text-align: center;
+  text-wrap: balance;
+}
+
+@keyframes hero-mark-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 光晕先缩在球的大小上,粒子落位时再展开到词标轮廓。 */
+@keyframes hero-mark-halo {
+  0%,
+  42% {
+    opacity: 0.85;
+    transform: scale(0.6);
+  }
+  82% {
+    opacity: 0.85;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+}
+
+/* 粒子先在球面位置停留,再沿各自的中段弧线飞向最终点。 */
+@keyframes hero-pixel-assemble {
+  0%,
+  42% {
+    opacity: var(--pixel-start-opacity);
+    transform: translate(var(--pixel-dx), var(--pixel-dy))
+      scale(var(--pixel-start-scale));
+  }
+  58% {
+    opacity: 1;
+    transform: translate(var(--pixel-mid-x), var(--pixel-mid-y)) scale(1.02);
+  }
+  82% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+/* 入场完成后,亮度波沿点阵持续流动:每颗像素都在自己的相位上呼吸,
+   相邻像素的延迟差组成一条从左上方扫过的连续波。 */
+@keyframes hero-pixel-idle {
+  0%,
+  100% {
+    opacity: var(--pixel-opacity);
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+}
+
+@keyframes hero-field-breathe {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0.92;
+  }
+}
+
+@media (max-width: 560px) {
+  .hero-mark {
+    --hero-dot: 4px;
+    --hero-gap: 3px;
+    margin-bottom: 18px;
+  }
+
+  .hero-headline {
+    font-size: 24px;
+    line-height: 1.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-mark::before,
+  .hero-mark-grid,
+  .hero-pixel,
+  .hero-pixel-dot,
+  .session-layout[data-phase='hero'] .conversation-scroll::before {
+    animation: none;
+  }
+
+  .hero-pixel {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------- hero ↔ session 切换 ----------
+ *
+ * 两个态的结构差异:
+ *   - active 多出一整条 session-header,并把输入区从居中组改为贴底;
+ *   - hero 的标题/项目行消失,transcript 区换上正文;
+ *   - 大多数切换会让 SessionsPage 因 activeId 变化整体重挂,旧 DOM
+ *     没有机会做 exit。因此让“进入的那一态”负责过渡:顶栏从上方落位,
+ *     正文从下方浮入,hero 自身轻抬;输入卡是唯一跨态持续的节点,用按
+ *     phase 命名的两条动画让它在两个方向都重新淡入。
+ * 输入卡本体/祖先仍然不加 transform(见 responsive.css 的 fixed 弹层约束)。
+ */
+.session-layout {
+  animation: session-page-in 280ms var(--ease);
+}
+
+.session-header {
+  animation: session-header-in 320ms var(--ease);
+}
+
+.transcript-pane {
+  animation: transcript-pane-in 380ms var(--ease);
+}
+
+.session-hero {
+  animation: session-hero-in 420ms var(--ease);
+}
+
+.session-layout[data-phase='hero'] .composer-stack {
+  animation: composer-settle-hero 360ms var(--ease);
+}
+
+.session-layout[data-phase='active'] .composer-stack {
+  animation: composer-settle-active 360ms var(--ease);
+}
+
+@keyframes session-page-in {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes session-header-in {
+  from {
+    opacity: 0;
+    transform: translateY(-7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes transcript-pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes session-hero-in {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes composer-settle-hero {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes composer-settle-active {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-layout,
+  .session-header,
+  .transcript-pane,
+  .session-hero,
+  .session-layout[data-phase='hero'] .composer-stack,
+  .session-layout[data-phase='active'] .composer-stack {
+    animation: none;
+  }
 }
 
 /* ---------- transcript turns ---------- */

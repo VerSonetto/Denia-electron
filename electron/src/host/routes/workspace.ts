@@ -12,6 +12,7 @@ import type { SessionStore } from '../../session/store.ts'
 import type { SubagentRuntime } from '../../subagents/runtime.ts'
 import { listDirectories, listMentions, projectFile, treeListing } from '../fs-api.ts'
 import { apiError, isDirectory, json, jsonOrError, readJson } from '../http.ts'
+import { serveProjectPreview } from '../preview.ts'
 
 export interface WorkspaceApiContext {
   projects: ProjectStore
@@ -158,7 +159,7 @@ export async function handleWorkspaceApi(
     return true
   }
   if (pathname.startsWith('/api/fs/preview/')) {
-    apiError(res, 404, 'fs/not-found', 'not found')
+    serveProjectPreview(req, res, pathname)
     return true
   }
 

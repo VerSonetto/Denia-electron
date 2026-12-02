@@ -7,7 +7,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { formatContextWindow, resolveSessionReasoningEffort } from '../modelCatalog'
+import { compareModelNames, formatContextWindow, resolveSessionReasoningEffort } from '../modelCatalog'
 import { t } from '../i18n'
 import { useClampedPopover } from '../hooks/useClampedPopover'
 import type {
@@ -173,7 +173,10 @@ export function ComposerModelMenu({
           }
         }
       }
-      // 搜索命中本就稀疏:平铺成一整块,不再按供应商切分。
+      // 搜索命中本就稀疏:平铺成一整块,按名称首字母排,不再按供应商切分。
+      hits.sort(([leftGroup, leftModel], [rightGroup, rightModel]) => (
+        compareModelNames(leftModel, rightModel) || leftGroup.id.localeCompare(rightGroup.id)
+      ))
       push('results', null, hits)
       return out
     }
@@ -194,7 +197,9 @@ export function ComposerModelMenu({
         candidateGroup.id,
         // 只有一个供应商时分组标题是废话(极简目录的极端情况)。
         visibleGroups.length > 1 ? candidateGroup.name : null,
-        candidateGroup.models.map((entry) => [candidateGroup, entry] as [ModelProviderGroup, CatalogModel]),
+        [...candidateGroup.models]
+          .sort(compareModelNames)
+          .map((entry) => [candidateGroup, entry] as [ModelProviderGroup, CatalogModel]),
       )
     }
     return out

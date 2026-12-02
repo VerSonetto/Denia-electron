@@ -23,6 +23,18 @@ export interface LlmApiContext {
   config: () => AppConfig
 }
 
+/** 模型展示序:名称首字母升序(中文按拼音),同名再按 id 保证稳定。 */
+const MODEL_NAME_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' })
+
+function compareModelNames(
+  left: { id: string; name?: string },
+  right: { id: string; name?: string },
+): number {
+  const leftName = left.name?.trim() || left.id
+  const rightName = right.name?.trim() || right.id
+  return MODEL_NAME_COLLATOR.compare(leftName, rightName) || MODEL_NAME_COLLATOR.compare(left.id, right.id)
+}
+
 export async function handleLlmApi(
   ctx: LlmApiContext,
   req: IncomingMessage,
@@ -60,7 +72,7 @@ export async function handleLlmApi(
                 },
               }
             : {}),
-        })),
+        })).sort(compareModelNames),
       })),
       failures: [],
     })
@@ -111,6 +123,7 @@ export async function handleLlmApi(
             }
           })
           .filter((entry): entry is { id: string; name: string; description?: string } => entry !== null)
+          .sort(compareModelNames)
         json(res, 200, { models })
         return true
       }
@@ -122,6 +135,7 @@ export async function handleLlmApi(
         .map((entry) => entry.id)
         .filter((id): id is string => typeof id === 'string')
         .map((id) => ({ id, name: id }))
+        .sort(compareModelNames)
       json(res, 200, { models })
     } catch (error) {
       apiError(res, 502, 'llm/discover-failed', errorMessage(error))

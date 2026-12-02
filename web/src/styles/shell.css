@@ -1043,9 +1043,11 @@
   background: var(--active-fill);
 }
 
-/* 删除二次确认:垃圾桶点一下换成红色圆角矩形,再点一次才真删。 */
+/* 删除二次确认:垃圾桶点一下换成红色圆角矩形,再点一次才真删。
+   入场动画从图标原位向右展开,行内控件随之平滑让位。 */
 .confirm-delete-btn {
   height: 22px;
+  max-width: 120px;
   padding: 0 9px;
   border: none;
   border-radius: 999px;
@@ -1054,12 +1056,38 @@
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
+  transform-origin: right center;
+  animation: confirm-delete-in 0.18s var(--ease) both;
   transition: background 0.15s var(--ease);
 }
 
 .confirm-delete-btn:hover {
   background: var(--error-fg);
+}
+
+@keyframes confirm-delete-in {
+  from {
+    max-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    opacity: 0;
+    transform: translateX(6px) scale(0.92);
+  }
+  to {
+    max-width: 120px;
+    padding-left: 9px;
+    padding-right: 9px;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-delete-btn {
+    animation: none;
+  }
 }
 
 /* 置顶图钉标记:始终可见,不依赖悬停动作区。 */

@@ -6,9 +6,9 @@ import { deriveSurface } from '../../agent/history.ts'
 import type { SessionDriver } from '../../agent/loop.ts'
 import type { CompletionLifecycle } from '../../agent/lifecycle.ts'
 import { presetSettings } from '../../agent/presets.ts'
-import { estimatePressure } from '../../agent/prefix.ts'
+import { contextWindowOf, estimatePressure } from '../../agent/prefix.ts'
 import { scheduleSessionTitle } from '../../agent/session-title.ts'
-import type { AppConfig } from '../../config.ts'
+import { findProvider, type AppConfig } from '../../config.ts'
 import { legacyModeOf, presetState, stateFromLegacy } from '../../core/permission.ts'
 import { errorMessage } from '../../core/util.ts'
 import type { ModelSelection, SessionHeader } from '../../core/wire.ts'
@@ -484,6 +484,15 @@ export async function handleSessionsApi(
             lastWindow = event.context_window
             break
           }
+        }
+        // Old logs, and requests written before the effective-window fix, may
+        // lack context_window. Resolve it from the session's last selection so
+        // the input-box context ring still renders.
+        if (lastWindow === undefined) {
+          const selection = driver.selectionOf(sessionId)
+          const provider = selection ? findProvider(config(), selection.provider) : undefined
+          const resolved = selection && provider ? contextWindowOf(provider, selection.model) : undefined
+          if (resolved !== undefined) lastWindow = resolved
         }
         const pressure = estimatePressure(events, surface, lastWindow)
         const usage = {

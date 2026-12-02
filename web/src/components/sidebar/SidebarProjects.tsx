@@ -146,6 +146,7 @@ export function SidebarProjects({
   const [showAllPinned, setShowAllPinned] = useState(false)
   const [timelineLimit, setTimelineLimit] = useState(TIMELINE_LIMIT)
   const [confirming, setConfirming] = useState<{ kind: 'session' | 'project'; id: string } | null>(null)
+  const [deleteDialog, setDeleteDialog] = useState<{ kind: 'session' | 'project'; id: string } | null>(null)
   const [contextMenu, setContextMenu] = useState<SidebarMenuState | null>(null)
   const [renameTarget, setRenameTarget] = useState<SessionSummary | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -429,10 +430,7 @@ export function SidebarProjects({
     setConfirming({ kind, id })
   }
 
-  const confirmDelete = () => {
-    const target = confirming
-    setConfirming(null)
-    if (!target) return
+  const performDelete = (target: { kind: 'session' | 'project'; id: string }) => {
     if (target.kind === 'session') {
       const session = sessionsById.get(target.id)
       if (session) onDeleteSession(session)
@@ -440,6 +438,19 @@ export function SidebarProjects({
     }
     const project = orderedProjects.find((item) => item.id === target.id)
     if (project) onDeleteProject(project)
+  }
+
+  const confirmDelete = () => {
+    const target = confirming
+    setConfirming(null)
+    if (target) performDelete(target)
+  }
+
+  /** 右键菜单的删除不挨着垃圾桶,复用行内按钮会让人找不到确认框;改用模态确认。 */
+  const requestMenuDelete = (kind: 'session' | 'project', id: string) => {
+    closeContextMenu()
+    setConfirming(null)
+    setDeleteDialog({ kind, id })
   }
 
   // 确认按钮点下时不要被“点到外面”的清场逻辑先撤掉;其余位置/ESC 都取消。
@@ -511,7 +522,7 @@ export function SidebarProjects({
           icon: <IconTrash size={13} />,
           danger: true,
           disabled: !!runningIds[session.id],
-          onSelect: () => requestDelete('session', session.id),
+          onSelect: () => requestMenuDelete('session', session.id),
         },
       ],
     })
@@ -544,7 +555,7 @@ export function SidebarProjects({
           icon: <IconTrash size={13} />,
           danger: true,
           disabled: project.builtin === 'default',
-          onSelect: () => requestDelete('project', project.id),
+          onSelect: () => requestMenuDelete('project', project.id),
         },
       ],
     })
@@ -687,6 +698,14 @@ export function SidebarProjects({
       </div>
     )
   }
+
+  const dialogSession = deleteDialog?.kind === 'session'
+    ? sessionsById.get(deleteDialog.id)
+    : undefined
+  const dialogProject = deleteDialog?.kind === 'project'
+    ? orderedProjects.find((project) => project.id === deleteDialog.id)
+    : undefined
+  const dialogOpen = dialogSession !== undefined || dialogProject !== undefined
 
   return (
     <div className="sidebar-section">
@@ -871,6 +890,23 @@ export function SidebarProjects({
           }}
         />
       </ConfirmDialog>
+      <ConfirmDialog
+        open={dialogOpen}
+        title={dialogProject ? t('confirmDeleteProject') : t('confirmDeleteSession')}
+        desc={dialogProject
+          ? t('confirmDeleteProjectDesc', { name: projectTitle(dialogProject) })
+          : t('confirmDeleteSessionDesc', {
+              title: dialogSession ? sessionDisplayTitle(dialogSession) : '',
+            })}
+        confirmLabel={t('delete')}
+        danger
+        onConfirm={() => {
+          const target = deleteDialog
+          setDeleteDialog(null)
+          if (target) performDelete(target)
+        }}
+        onCancel={() => setDeleteDialog(null)}
+      />
     </div>
   )
 }

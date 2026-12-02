@@ -17,7 +17,9 @@ import { useSessionAsks } from '../features/conversation/useSessionAsks';
 import { useSessionRuntime } from '../features/conversation/useSessionRuntime';
 import { useSessionRewind } from '../features/conversation/useSessionRewind';
 import { useSessionTranscriptStats } from '../features/conversation/useSessionTranscriptStats';
+import { useHeroGreeting } from '../features/conversation/useHeroGreeting';
 import { SessionHeader, HeroProjectRow } from '../components/SessionHeader';
+import { HeroMark } from '../components/HeroMark';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import * as api from '../api';
 import { flushSync } from 'react-dom'
@@ -139,6 +141,7 @@ export default function SessionsPage({
   const runningRef = useRef(running)
   runningRef.current = running
 
+  const heroGreeting = useHeroGreeting()
   const [prompt, setPrompt] = useState('')
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [sending, setSending] = useState(false)
@@ -1310,9 +1313,8 @@ export default function SessionsPage({
               </ErrorBoundary>
             ) : (
               <div className="session-hero">
-                <div className="hero-headline">
-                  <span className="hero-headline-text">{t('heroTitle')}</span>
-                </div>
+                <HeroMark />
+                <h1 className="hero-headline">{t(heroGreeting)}</h1>
               </div>
             )}
           </SmoothStreamContext.Provider>

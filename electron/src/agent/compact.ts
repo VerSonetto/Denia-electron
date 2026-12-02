@@ -8,7 +8,7 @@ import { streamFor } from '../llm/index.ts'
 import { lastSelectionOf, type SessionStore } from '../session/store.ts'
 import { SUBAGENT_SNAPSHOT_VERSION } from '../subagents/types.ts'
 import { deriveSurface, lastTurn, type SurfaceItem } from './history.ts'
-import { lastRequestHeader } from './prefix.ts'
+import { contextWindowOf, lastRequestHeader } from './prefix.ts'
 
 const KEEP_TURNS = 2
 const MIN_MESSAGES = 4
@@ -107,9 +107,7 @@ async function compactWindow(options: CompactOptions): Promise<CompactOutcome> {
   const frozenSystem = header?.header.system
   const headerTools: ToolSchema[] = header?.header.tools ?? []
   const cachedSystem = typeof frozenSystem === 'string' && frozenSystem !== '' ? frozenSystem : null
-  const window =
-    provider.models.find((entry) => entry.id === selection.model)?.contextWindow ??
-    provider.defaultContextWindow
+  const window = contextWindowOf(provider, selection.model)
   const candidates = cachedSystem !== null ? buildCachedSummaryMessages(prefix) : null
   // Reusing the prefix is only free when it still fits: the old transcript
   // path capped its input, and a summary request that overflows the window
