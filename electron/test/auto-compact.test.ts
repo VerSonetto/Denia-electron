@@ -117,6 +117,15 @@ test('automatic compaction summarizes once the default threshold is crossed', as
   const run = await runThreeTurns(home, cwd, webDir, 120_000)
   try {
     assert.equal(run.summaries(), 1, 'one summary request reaches the provider')
+    const summaryRequest = run.mock.requests.find(isSummaryRequest)
+    assert.ok(summaryRequest)
+    const instruction = summaryRequest.messages
+      .map((message) => (typeof message.content === 'string' ? message.content : ''))
+      .find((text) => text.includes(SUMMARY_MARKER))
+    assert.ok(instruction)
+    assert.match(instruction, /1\. 主要请求与意图/)
+    assert.match(instruction, /6\. 所有用户消息/)
+    assert.match(instruction, /逐字引用最近对话/)
     const events = await snapshot(run.host, run.sessionId)
     const summary = events.events.find((event) => event.type === 'compaction-summary')
     assert.ok(summary, 'the summary event lands in the log')

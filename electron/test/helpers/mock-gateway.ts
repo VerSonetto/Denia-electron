@@ -26,6 +26,8 @@ export interface GatewayRequest {
 export interface GatewayPlan {
   text?: string
   calls?: { name: string; arguments: Record<string, unknown>; id?: string }[]
+  /** OpenAI finish_reason; `length` models an output-token cut-off. */
+  finish?: 'stop' | 'tool_calls' | 'length'
   usage?: {
     inputTokens?: number
     outputTokens?: number
@@ -100,7 +102,7 @@ export async function startMockGateway(
           {
             index: 0,
             delta: {},
-            finish_reason: plan.calls && plan.calls.length > 0 ? 'tool_calls' : 'stop',
+            finish_reason: plan.finish ?? (plan.calls && plan.calls.length > 0 ? 'tool_calls' : 'stop'),
           },
         ],
       })

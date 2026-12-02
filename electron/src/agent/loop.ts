@@ -67,6 +67,17 @@ import {
 } from './loop-guard.ts'
 import { CacheWarmer } from './cache-warm.ts'
 import { compactSession } from './compact.ts'
+import {
+  DEFAULT_MAX_TOKEN_CONTINUES,
+  DEFAULT_SILENT_NUDGE_MS,
+  DEFAULT_TODO_NUDGE_AFTER_STEPS,
+  MAX_TOKENS_NUDGE,
+  MAX_TOKENS_NUDGE_CHANNEL,
+  SILENT_NUDGE,
+  SILENT_NUDGE_CHANNEL,
+  TODO_NUDGE,
+  TODO_NUDGE_CHANNEL,
+} from './nudges.ts'
 import { loadConsoleCacheSettings } from './console-settings.ts'
 import { clearedEvidence, planMicrocompact, type MicrocompactSettings } from './microcompact.ts'
 import {
@@ -166,6 +177,12 @@ export interface SessionServices {
 export interface DriverSettings {
   maxSteps: number
   maxParallel: number
+  /** Gap without model text before the silent-turn nudge (0 nudges at the first boundary). */
+  silentNudgeMs: number
+  /** Tool steps in one turn before the todo-list nudge. */
+  todoNudgeAfterSteps: number
+  /** Bounded resumes after a `max-tokens` finish. */
+  maxTokenContinues: number
 }
 
 /** Optional permission plumbing; the loop still runs without any of it. */
@@ -312,6 +329,9 @@ export class SessionDriver {
     this.settings = {
       maxSteps: settings?.maxSteps ?? MAX_STEPS,
       maxParallel: Math.max(1, settings?.maxParallel ?? MAX_PARALLEL),
+      silentNudgeMs: Math.max(0, settings?.silentNudgeMs ?? DEFAULT_SILENT_NUDGE_MS),
+      todoNudgeAfterSteps: Math.max(1, settings?.todoNudgeAfterSteps ?? DEFAULT_TODO_NUDGE_AFTER_STEPS),
+      maxTokenContinues: Math.max(0, settings?.maxTokenContinues ?? DEFAULT_MAX_TOKEN_CONTINUES),
     }
   }
 
@@ -694,7 +714,7 @@ export class SessionDriver {
     // The user's message is the rewind point, so it must precede `turn-start`:
     // truncating at that seq keeps no half-open turn behind, mirroring the
     // Rust event order.
-    append({ type: 'turn-start', turn })
+    const turnStart = append({ type: 'turn-start', turn })
     turnOpen = true
 
     // Fresh per-turn detector: a new turn always starts with a clean count.
@@ -708,6 +728,13 @@ export class SessionDriver {
     // One summary attempt per turn: a second pass over the same turn would
     // re-summarize history the user has not refilled yet.
     let compactionAttempted = false
+    // Nudge budgets: one silent/todo reminder per turn, a capped number of
+    // resumes after max-tokens. `lastVisibleTextAt` tracks user-visible text,
+    // not reasoning or tool traffic.
+    let lastVisibleTextAt = Date.now()
+    let silentNudged = false
+    let todoNudged = false
+    let maxTokenContinues = 0
 
     try {
       if (roleError !== null) {
@@ -900,6 +927,7 @@ export class SessionDriver {
           if (chunk.type === 'block-end') blocks.push(chunk.block)
           else if (chunk.type === 'usage') usage = chunk.usage
           else if (chunk.type === 'finish') finishKind = chunk.reason.kind
+          else if (chunk.type === 'text-delta' && chunk.text !== '') lastVisibleTextAt = Date.now()
         }
 
         append({
@@ -923,6 +951,20 @@ export class SessionDriver {
         if (calls.length === 0) {
           append({ type: 'step-end', turn, step })
           stepOpen = false
+          // A cut-off answer is resumed once or twice in place: the next
+          // request sees the partial answer plus this reminder. Beyond the
+          // budget the turn closes as max-tokens, so a model that cannot
+          // finish cannot loop forever.
+          if (finishKind === 'max-tokens' && maxTokenContinues < this.settings.maxTokenContinues) {
+            maxTokenContinues += 1
+            append({
+              type: 'user-message',
+              text: MAX_TOKENS_NUDGE,
+              injected: true,
+              channel: MAX_TOKENS_NUDGE_CHANNEL,
+            })
+            continue
+          }
           closeTurn(finishKind === 'max-tokens' ? { kind: 'max-tokens' } : { kind: 'completed' })
           return
         }
@@ -1080,6 +1122,36 @@ export class SessionDriver {
             } else {
               closeTurn({ kind: 'loop-detected', repeats: decision.repeats })
               return
+            }
+          }
+        }
+
+        // Runtime nudges sit after the loop guard so a diagnosed repetition
+        // wins when both apply. Fresh input from the user or another agent
+        // already gives the model something to answer; do not pile on.
+        const latest = this.store.read(sessionId)?.events ?? []
+        if (!hasNewInputSince(latest, requestContext?.seq ?? 0)) {
+          if (!silentNudged && Date.now() - lastVisibleTextAt >= this.settings.silentNudgeMs) {
+            silentNudged = true
+            append({
+              type: 'user-message',
+              text: SILENT_NUDGE,
+              injected: true,
+              channel: SILENT_NUDGE_CHANNEL,
+            })
+          }
+          if (!todoNudged && step >= this.settings.todoNudgeAfterSteps) {
+            const tracked = latest.some(
+              (event) => event.type === 'todo-write' && event.seq > (turnStart?.seq ?? 0),
+            )
+            if (!tracked) {
+              todoNudged = true
+              append({
+                type: 'user-message',
+                text: TODO_NUDGE,
+                injected: true,
+                channel: TODO_NUDGE_CHANNEL,
+              })
             }
           }
         }

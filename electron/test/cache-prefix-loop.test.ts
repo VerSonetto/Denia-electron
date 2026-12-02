@@ -290,7 +290,7 @@ test('manual compaction reuses the last request prefix so the summary call hits 
       return (
         last?.role === 'user' &&
         typeof last.content === 'string' &&
-        last.content.includes('把以上历史压缩成一段事实性摘要')
+        last.content.includes('你是编码会话的上下文压缩器')
       )
     }
     const isTitleRequest = (request: GatewayRequest): boolean =>
