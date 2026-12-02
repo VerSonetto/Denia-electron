@@ -4,7 +4,7 @@ import { sessionAlias } from './sessionAliases'
 import type { SessionSummary, SubagentDescriptor } from './types'
 
 /** Sidebar/header label: manual rename, then AI title, then first-prompt excerpt, then blank. */
-export function sessionDisplayTitle(session: SessionSummary): string {
+export function sessionDisplayTitle(session: Pick<SessionSummary, 'id' | 'title' | 'excerpt'>): string {
   const alias = sessionAlias(session.id)?.trim()
   if (alias) return alias
   const title = session.title?.trim()

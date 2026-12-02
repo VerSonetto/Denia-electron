@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { UserMessageImage } from '../types'
+import type { UserMessageImage, UserMessagePreview } from '../types'
 import { userImageDataUrl } from '../userImages'
 import { t } from '../i18n'
 import { CopyMessageButton } from './CopyMessageButton'
+import { MessageQuotes } from './MessageQuotes'
 import { IconArrowLeft, IconArrowRight, IconClose, IconRewind } from './icons'
 
 /** 用户消息中的内联图片缩略图网格;点击缩略图打开大图预览。 */
@@ -164,12 +165,11 @@ function previewText(text: string, limit: number): string {
 export function UserMessageBubble({
   text,
   images,
+  quoted,
   pending = false,
   seq,
   onRewind,
-}: {
-  text: string
-  images?: UserMessageImage[]
+}: UserMessagePreview & {
   pending?: boolean
   /** 用户消息的 seq;回退按钮需要它定位 checkpoint。 */
   seq?: number
@@ -181,9 +181,11 @@ export function UserMessageBubble({
   const [expanded, setExpanded] = useState(false)
   const collapsible = text.length > USER_MESSAGE_PREVIEW_CHARS
   const shownText = collapsible && !expanded ? previewText(text, USER_MESSAGE_PREVIEW_CHARS) : text
-  if (!showText && !hasImages) return null
+  const hasQuotes = !!quoted?.length
+  if (!showText && !hasImages && !hasQuotes) return null
   return (
     <div className={`user-message-stack${pending ? ' pending' : ' msg-copy-anchor'}`}>
+      {hasQuotes && <MessageQuotes quotes={quoted} />}
       {hasImages && <UserMessageImages images={images} />}
       {showText && <div className="msg-user">{shownText}</div>}
       {showText && collapsible && (

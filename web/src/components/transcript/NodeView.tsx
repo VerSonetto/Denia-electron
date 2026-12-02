@@ -36,6 +36,7 @@ export const NodeView = memo(function NodeView({
           <UserMessageBubble
             text={node.text}
             images={node.images}
+            quoted={node.quoted}
             seq={node.anchor}
             onRewind={onRewind}
           />

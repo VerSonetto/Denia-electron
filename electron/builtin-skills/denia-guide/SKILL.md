@@ -28,10 +28,10 @@ metadata:
 结构：`{"providers": {"<路由id>": {baseURL, displayName?, apiKeyEnv?, protocol?, models[], defaultContextWindow?, defaultMaxTokens?, headers?, inlineThinkTags?}}}`。
 
 - 路由 id：非空唯一即可，不限字符（常含点/下划线）；`baseURL` 必须是 `http(s)://` 开头。
-- `protocol` 三选一，缺省 `openai-completions`：`openai-completions`（`POST {base}/chat/completions`）、`openai-responses`（`POST {base}/responses`）、`anthropic-messages`（`POST {root}/v1/messages`，base 以 `/v1` 结尾则保留否则补上）。未知值探测/对话直接 400。
+- `protocol` 四选一，缺省 `openai-completions`：`openai-completions`（`POST {base}/chat/completions`）、`openai-responses`（`POST {base}/responses`）、`anthropic-messages`（`POST {root}/v1/messages`，base 以 `/v1` 结尾则保留否则补上）、`gemini-generate-content`（`POST {root}/v1beta/models/{model}:streamGenerateContent?alt=sse`，base 以 `/v1`/`/v1beta` 等版本段结尾则保留否则补 `/v1beta`；密钥走 `x-goog-api-key`）。未知值探测/对话直接回落 `openai-completions`。
 - `apiKeyEnv`：凭据引用名（见下"密钥"），不填则无鉴权裸调。`headers` 附加请求头，值是整段 `${引用名}` 才走凭据解析，其余原样发送；空名/非法名请求前直接拒绝。
 - `inlineThinkTags`（布尔，缺省 false，控制台里是"内联推理拆分"开关）：定向兼容——有的 chat-completions 网关把推理内联进 `content`（以 `</think>` 收尾、开头的 `<think>` 被上游模板吃掉），而不是标准 `reasoning_content`；开启后翻译层把首个收尾标记之前的文本拆成推理块。只对确有该行为的网关开启，否则正常流式首字会被缓冲。
-- `models` 是建议目录，空数组=每次走端点探测（`{base}/models`，anthropic 系走 `{root}/v1/models?limit=1000`）。目录只管展示与默认值：未知模型 id 照样能调（按路由默认值放行），所以"列表里没有"不是"调不通"的原因。
+- `models` 是建议目录，空数组=每次走端点探测（`{base}/models`，anthropic 系走 `{root}/v1/models?limit=1000`，gemini 系走 `{root}/v1beta/models?pageSize=1000`）。目录只管展示与默认值：未知模型 id 照样能调（按路由默认值放行），所以"列表里没有"不是"调不通"的原因。
 - 模型行字段：`id`（必填，同路由内唯一，允许 `/` `:` 等网关风格）、`name`、`description`、`contextWindow`、`inputModalities`（缺省 `["text"]`，识图加 `"image"`）、`thinkingSupported`、`reasoningEfforts`（仅思考开启时有效，取 `off/low/medium/high/xhigh/max` 子集）。回退链：行缺省→路由 `defaultContextWindow/defaultMaxTokens`→出厂默认（262144 / 32768）。
 - 服务端无默认模型：每次 prompt 都带 provider/model，前端靠 localStorage（`denia.last-model`）记住上次选择。`POST /api/llm/discover`（`{baseURL, apiKey?（一次性，不落盘）|apiKeyEnv?, protocol?, headers?}`）先探测再导入；`POST /api/llm/chat`（`{provider, model, ...}`，两者为空直接 400）做连通冒烟。
 - 新增标准动作：探测→定路由 id 与 protocol→（有密钥先 `PUT /api/credentials`）→整段读出、追加新路由后 `PUT` 写回→`GET /api/llm/catalog` 确认出现→chat 冒烟。

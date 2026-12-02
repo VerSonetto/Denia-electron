@@ -78,6 +78,90 @@ test('chat accepts the single-prompt form used by the connectivity probe', async
   }
 })
 
+test('gemini discovery and chat use the native protocol and api-key header', async () => {
+  const apiKey = 'unit-test-key'
+  const home = tempDir('denia-gemini-home-')
+  const webDir = tempDir('denia-gemini-web-')
+  const captured: {
+    path?: string
+    body?: Record<string, unknown>
+    headers?: http.IncomingHttpHeaders
+  } = {}
+  const gateway = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (chunk) => (raw += chunk))
+    req.on('end', () => {
+      if (req.url?.startsWith('/v1beta/models?pageSize=1000')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          models: [{
+            name: 'models/gemini-3-flash',
+            displayName: 'Gemini 3 Flash',
+            supportedGenerationMethods: ['generateContent'],
+          }],
+        }))
+        return
+      }
+      captured.path = req.url
+      captured.headers = req.headers
+      try {
+        captured.body = JSON.parse(raw) as Record<string, unknown>
+      } catch {
+        captured.body = {}
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(`data: ${JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'pong' }] }, finishReason: 'STOP' }],
+      })}\n\n`)
+    })
+  })
+  const listening = Promise.withResolvers<void>()
+  gateway.listen(0, '127.0.0.1', listening.resolve)
+  await listening.promise
+  const address = gateway.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  const baseURL = `http://127.0.0.1:${port}/v1beta`
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+    providers: [{
+      id: 'gemini',
+      name: 'Gemini',
+      baseURL,
+      protocol: 'gemini-generate-content',
+      apiKey,
+      models: [{ id: 'gemini-3-flash' }],
+    }],
+    default: { provider: 'gemini', model: 'gemini-3-flash' },
+  }))
+  const host = await startHost({ home, webDir, port: 0 })
+  try {
+    const discovery = await fetch(`${host.baseUrl}/api/llm/discover`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseURL, apiKey, protocol: 'gemini-generate-content' }),
+    })
+    assert.equal(discovery.status, 200)
+    assert.deepEqual(await discovery.json(), {
+      models: [{ id: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+    })
+
+    const response = await chat(host, {
+      provider: 'gemini',
+      model: 'gemini-3-flash',
+      prompt: 'ping',
+    })
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), /pong/)
+    assert.match(captured.path ?? '', /\/v1beta\/models\/gemini-3-flash:streamGenerateContent\?alt=sse$/)
+    assert.equal(captured.headers?.['x-goog-api-key'], apiKey)
+    assert.deepEqual(captured.body?.contents, [{ role: 'user', parts: [{ text: 'ping' }] }])
+  } finally {
+    await host.close()
+    const closed = Promise.withResolvers<void>()
+    gateway.close(() => closed.resolve())
+    await closed.promise
+  }
+})
+
 test('chat rejects incomplete or unknown selections before streaming', async () => {
   const home = tempDir('denia-llm-bad-home-')
   const webDir = tempDir('denia-llm-bad-web-')

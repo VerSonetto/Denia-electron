@@ -5,17 +5,21 @@ import { notify } from '../../appStore'
 import type { TranscriptNode } from '../../fold'
 import { t } from '../../i18n'
 import { invalidateSession } from '../../sessionStreams'
+import type { TrajectoryQuote } from '../../trajectory'
 import type {
   PastedImage,
   PendingAttachment,
+  QuotedContext,
   QueuedMessage,
   UserMessageImage,
+  UserMessagePreview,
 } from '../../types'
 
 export interface RewindRequest {
   seq: number
   text: string
   images?: UserMessageImage[]
+  quoted?: QuotedContext[]
   changes: api.FileDiffEntry[]
   removedMessages: number
 }
@@ -28,8 +32,9 @@ interface SessionRewindOptions {
   applyDraft: (text: string) => void
   setPastedImages: Dispatch<SetStateAction<PastedImage[]>>
   setAttachments: Dispatch<SetStateAction<PendingAttachment[]>>
+  setTrajQuotes: Dispatch<SetStateAction<TrajectoryQuote[]>>
   setQueuedMessages: Dispatch<SetStateAction<QueuedMessage[]>>
-  setPendingMessages: Dispatch<SetStateAction<{ text: string; images?: UserMessageImage[] }[]>>
+  setPendingMessages: Dispatch<SetStateAction<UserMessagePreview[]>>
   clearNodes: () => void
   confirmedRef: { current: Map<string, number> }
   setAutoFlushSuppressed: (value: boolean) => void
@@ -45,6 +50,7 @@ export function useSessionRewind({
   applyDraft,
   setPastedImages,
   setAttachments,
+  setTrajQuotes,
   setQueuedMessages,
   setPendingMessages,
   clearNodes,
@@ -75,6 +81,7 @@ export function useSessionRewind({
         seq,
         text: node?.text ?? checkpointsRes.checkpoints[index]?.text ?? '',
         images: node?.images,
+        quoted: node?.quoted,
         changes: diffRes.changes,
         removedMessages: checkpointsRes.checkpoints.length - index,
       })
@@ -118,7 +125,7 @@ export function useSessionRewind({
       // 不依赖 SessionView 重挂载这类间接效应——否则快照竞态失败或另一
       // 标签页回退时,新事件帧会整段落在旧 cursor 之下被静默吞掉。
       invalidateSession(activeId)
-      // 恢复目标消息文本/图片到输入框,方便修改后重发。
+      // 恢复目标消息文本、图片和引用到输入框,方便修改后重发。
       applyDraft(result.toMessage ?? rewindReq.text)
       if (rewindReq.images && rewindReq.images.length > 0) {
         setPastedImages(
@@ -134,6 +141,9 @@ export function useSessionRewind({
         setPastedImages([])
       }
       setAttachments([])
+      setTrajQuotes((result.quoted ?? rewindReq.quoted ?? []).map((quote, index) => ({
+        ...quote, id: `rewind:${rewindReq.seq}:${index}`,
+      })))
       // 时间线已截断:乐观行、确认记录与排队消息一并作废。
       confirmedRef.current.clear()
       setPendingMessages([])
@@ -156,6 +166,7 @@ export function useSessionRewind({
     applyDraft,
     setPastedImages,
     setAttachments,
+    setTrajQuotes,
     setQueuedMessages,
     setPendingMessages,
     clearNodes,

@@ -9,8 +9,8 @@ HTTP/SSE 与宿主通信，因此宿主在进程内起一个本地 HTTP 服务�
 已经跑通的主链路：
 
 - **agent loop**：turn/step、流式 chunk、工具调用、并行执行、取消、死循环检测
-- **LLM 适配器**：`openai-completions`、`openai-responses`、`anthropic-messages`，
-  共享 `StreamAssembler` 保证三条流发出同一套 `StreamChunk`
+- **LLM 适配器**：`openai-completions`、`openai-responses`、`anthropic-messages`、
+  `gemini-generate-content`，共享 `StreamAssembler` 保证四条流发出同一套 `StreamChunk`
 - **会话存储**：沿用旧版的 `~/.denia`，`sessions/<id>/session.jsonl` 格式
   对齐（header version 0 / UUID id / seq 连续）；崩溃遗留轮次加载时补
   `turn-end {aborted, disposed}`
@@ -101,9 +101,10 @@ agent 内核是 Denia 自己的 turn/step 循环，不依赖外部 agent 框架�
 - **提供商兼容**：继续读 `settings.yaml` 的 `llm-openai.providers`；自定义
   OpenAI 兼容端点只在 `defaultMaxTokens` 显式配置时发送 `max_tokens`
   （Anthropic 的 `max_tokens` 必填，保留默认值），不主动发送 `store`，避免
-  严格网关拒绝请求。
+  严格网关拒绝请求。Gemini 原生协议走 `:streamGenerateContent?alt=sse`，
+  密钥用 `x-goog-api-key`，并按 `thoughtSignature` 原样回放思考/工具调用 part。
 
-- **同一模型的步骤编排**：不额外调用规划器或评审模型。固定提示保留决策、验证与权限约束，只为当前工具集提供路由指引；简单问题可直接回答。Responses 与 Anthropic 分别按原生项续接加密或签名的推理块；Completions 的明文推理回放仍由提供商开关控制。
+- **同一模型的步骤编排**：不额外调用规划器或评审模型。固定提示保留决策、验证与权限约束，只为当前工具集提供路由指引；简单问题可直接回答。Responses 与 Anthropic 分别按原生项续接加密或签名的推理块；Gemini 把签名挂在对应的推理块或工具调用块上回放；Completions 的明文推理回放仍由提供商开关控制。
 - **每步工具证据**：普通读取、搜索和命令输出在该步结算时分配共享预览预算，短结果照录，命令保留首尾；超额正文落为本会话产物，可用 `read_tool_output` 定点分页。用户决策、显式分页、报错及未完成诊断不参与额外缩减。没有分页权限或存储失败时退回原单工具上限；这是字符软预算，不是整个请求的 token 上限。
 - **长会话**：摘要只读取模型可见的历史，最近两轮保留；同一摘要窗口不重复请求。旧工具结果清理后仍可看到已有的退出码、后台状态和产物 ID。
 

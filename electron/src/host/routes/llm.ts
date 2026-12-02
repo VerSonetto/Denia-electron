@@ -12,6 +12,7 @@ import type { AppConfig } from '../../config.ts'
 import { findProvider, loadCredentialRefs } from '../../config.ts'
 import { errorMessage, isRecord } from '../../core/util.ts'
 import type { ChatMessage, ChatRole } from '../../core/wire.ts'
+import { geminiBaseURL, geminiModelID } from '../../llm/gemini-generate-content.ts'
 import { streamFor } from '../../llm/index.ts'
 import { LlmRequestError } from '../../llm/types.ts'
 import { HEARTBEAT_MS } from '../events.ts'
@@ -74,10 +75,44 @@ export async function handleLlmApi(
     }
     try {
       const headers: Record<string, string> = { accept: 'application/json' }
+      if (isRecord(body.headers)) {
+        for (const [name, value] of Object.entries(body.headers)) {
+          if (typeof value === 'string') headers[name] = value
+        }
+      }
       let key = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
       if (!key && typeof body.apiKeyEnv === 'string' && body.apiKeyEnv.trim()) {
         const ref = body.apiKeyEnv.trim()
         key = process.env[ref]?.trim() || loadCredentialRefs(ctx.home)[ref]?.trim() || ''
+      }
+      if (body.protocol === 'gemini-generate-content') {
+        // Gemini's native list is `{models:[{name:"models/..."}]}` and auth is
+        // an API-key header, not the OpenAI Bearer token.
+        if (key) headers['x-goog-api-key'] = key
+        const response = await fetch(`${geminiBaseURL(baseURL)}/models?pageSize=1000`, { headers })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const payload = (await response.json()) as {
+          models?: Array<{
+            name?: string
+            displayName?: string
+            description?: string
+            supportedGenerationMethods?: string[]
+          }>
+        }
+        const models = (payload.models ?? [])
+          .filter((entry) => (entry.supportedGenerationMethods ?? ['generateContent']).includes('generateContent'))
+          .map((entry) => {
+            if (typeof entry.name !== 'string') return null
+            const id = geminiModelID(entry.name)
+            return {
+              id,
+              name: typeof entry.displayName === 'string' ? entry.displayName : id,
+              ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
+            }
+          })
+          .filter((entry): entry is { id: string; name: string; description?: string } => entry !== null)
+        json(res, 200, { models })
+        return true
       }
       if (key) headers.authorization = `Bearer ${key}`
       const response = await fetch(`${baseURL.replace(/\/+$/, '')}/models`, { headers })

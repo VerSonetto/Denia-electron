@@ -27,6 +27,8 @@ import { notify, subscribeRunningStatus } from '../../appStore'
 import { subscribeServerEvents } from '../../serverEvents'
 import { peekModelSelection } from '../../modelSelectionStore'
 import { t } from '../../i18n'
+import { parseLeadingCommand } from '../../pages/slash'
+import { validateContextQuotes, validateQuoteCommand } from './composerContext'
 import { isPendingAttachment, type QueuedMessage } from '../../types'
 
 /** 队列变化广播：当前页面收到后同步本地 state（跨会话时无页面监听）。 */
@@ -119,15 +121,23 @@ async function sendStoredMessage(sessionId: string, message: QueuedMessage): Pro
   const images = message.images ?? []
   const attachments = (message.attachments ?? []).filter(isPendingAttachment)
   const quotes = message.quotes ?? []
-  const prompt =
+  validateContextQuotes(quotes)
+  validateQuoteCommand(message.text, quotes)
+  let prompt =
     message.text.trim() ||
     (images.length > 0
       ? t('pastedImageLabel')
       : attachments.length > 0
         ? attachments[0]!.name
         : quotes.length > 0
-          ? quotes[0]!.title
+          ? t('contextQuoteOnlyPrompt')
           : message.text)
+  // Quoted /plan tasks still enter plan mode if the original pane was closed.
+  const command = quotes.length ? parseLeadingCommand(message.text) : null
+  if (command?.kind === 'plan' && command.rest?.trim()) {
+    await api.setSessionPermission(sessionId, 'plan')
+    prompt = command.rest.trim()
+  }
   await api.postPrompt(sessionId, {
     prompt,
     provider: selection?.provider,

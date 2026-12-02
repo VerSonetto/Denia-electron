@@ -198,6 +198,9 @@ function eventBody(envelope: SessionEnvelope): string {
       lines.push('')
       lines.push(safeText(envelope.text) || '`(空)`')
       lines.push(imgTag)
+      for (const quote of envelope.quoted ?? []) {
+        lines.push('', '- 引用:', '', '```text', fenceSafe(`${quote.title}\n\n${quote.text}`), '```')
+      }
       return lines.join('\n')
     }
     case 'system-prompt':

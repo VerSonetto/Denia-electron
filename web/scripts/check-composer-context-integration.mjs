@@ -93,6 +93,9 @@ const stubs = new Map([
     }
     export async function getSessionPage(...args) {
       b.record('getSessionPage', args);
+      if (args[1]?.before === 281 && args[0] === 'source-test') {
+        return { events: [{ type: 'user-message', seq: 20, time: 20, text: 'Earlier test message' }], hasMoreBefore: false };
+      }
       const page = b.pages.get(args[0]) ?? (['active-test', 'mock-new-session'].includes(args[0]) ? { events: [], hasMoreBefore: false } : null);
       if (!page) throw new Error('Unexpected session page: ' + args[0]);
       return page;
@@ -219,6 +222,9 @@ for (const name of ['window', 'document', 'navigator', 'location', 'history', 'H
 install('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
 install('IS_REACT_ACT_ENVIRONMENT', true)
 g.HTMLElement.prototype.scrollIntoView = function () {}
+// jsdom lacks the modal top layer; emulate open/close and initial focus.
+g.HTMLDialogElement.prototype.showModal = function () { this.open = true; this.querySelector('input')?.focus() }
+g.HTMLDialogElement.prototype.close = function () { this.open = false }
 const blockNetwork = kind => (...args) => {
   bridge.networkAttempts.push({ kind, args })
   throw new Error(`External transport forbidden: ${kind}`)
@@ -256,6 +262,8 @@ const menu = () => document.querySelector('.composer-context-menu')
 const search = () => document.querySelector('.composer-context-search input')
 const commandItem = name => document.querySelector(`[data-context-command="${name}"]`)
 const chip = () => document.querySelector('.traj-quote-chip')
+const quoteDialog = () => document.querySelector('dialog.quote-dialog[open]')
+const quoteAction = () => quoteDialog()?.querySelector('.quote-dialog-primary')
 const sendButton = () => document.querySelector('.btn-send:not(.stop)')
 const row = (kind, attr, value) => [...document.querySelectorAll(`[data-context-item="${kind}"]`)]
   .find(node => attr === undefined || node.getAttribute(attr) === value)
@@ -290,7 +298,9 @@ async function setDraft(text, start = text.length, end = start) {
 async function chooseSession(id = source.id) {
   await openMenu()
   await click(row('session', 'data-context-session', id))
-  await waitFor(() => chip() && !menu(), 'Session handler must create a quote chip and close the menu')
+  await waitFor(() => quoteDialog() && !menu(), 'Opening a reference should show a picker, not attach without consent')
+  await click(quoteAction())
+  await waitFor(() => chip() && !quoteDialog() && document.activeElement === editor(), 'Confirming a reference should create a chip and restore focus')
 }
 async function attachFile(name = 'context.txt', path = 'D:/mock-project/docs/context.txt') {
   // 附件不再经隐藏 file input：页面直接调后端原生选择器，只拿绝对路径。
@@ -368,20 +378,19 @@ async function unmount() {
 }
 const expectedTitle = summary => `Session reference: ${summary.title}`
 function expectedQuote(summary = source) {
-  const metadata = `${expectedTitle(summary)}\nSession: ${summary.id}\nProject: ${summary.cwd}\n\n`
   return {
     id: `session:${summary.id}`, title: expectedTitle(summary),
-    text: metadata + (summary.id === source.id
-      ? 'Only recent conversation is included; earlier content was omitted.\n\n' +
-        '### User · seq=282\nRecent user question\n\n### Assistant · seq=284\nRecent public answer\n\n### Conversation summary · seq=286\nRecent public summary'
-      : '### User · seq=401\nIndependent second question'),
+    text: summary.id === source.id
+      ? 'Only recent dialogue is included; older or oversized content was omitted.\n\n' +
+        '### User · #282\nRecent user question\n\n### Assistant · #284\nRecent public answer'
+      : '### User · #401\nIndependent second question',
   }
 }
 function assertPostedQuote(call, summary = source, targetId = 'mock-new-session') {
   assert.equal(call.args[0], targetId, 'Prompt target is the mocked ensured session, not the source')
   const { id: _id, ...wireQuote } = expectedQuote(summary)
-  assert.deepEqual(call.args[1].quoted, [wireQuote], 'Wire quote preserves source title/text/embedded id; wire has no id field')
-  assert.doesNotMatch(call.args[1].quoted[0].text, /PRIVATE_|Not the quoted body/)
+  assert.deepEqual(call.args[1].quoted, [wireQuote], 'Wire quotes preserve the source title and selected text')
+  assert.doesNotMatch(call.args[1].quoted[0].text, /PRIVATE_|Not the quoted body|Recent public summary|D:\/mock-project/)
   assert.equal(call.args[1].provider, 'mock-provider')
   assert.equal(call.args[1].model, 'mock-model')
 }
@@ -515,6 +524,44 @@ try {
     assert.equal(bridge.pickerClicks.length, 0)
   })
 
+  await test('4 按消息搜索和分页、多选顺序稳定、可编辑且不会被本地命令吞掉', async () => {
+    await mount({ activeId: active.id })
+    await openMenu()
+    await click(row('session', 'data-context-session', source.id))
+    await waitFor(() => quoteDialog() && !menu(), 'Open reference picker')
+    assert.equal(chip(), null)
+    assert.doesNotMatch(quoteDialog().textContent, /PRIVATE_|Recent public summary/)
+    const change = (input, value) => act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value)
+      input.dispatchEvent(new g.Event('input', { bubbles: true }))
+    })
+    await click(quoteDialog().querySelector('.quote-picker-item input')) // newest answer
+    await change(quoteDialog().querySelector('input[type=search]'), 'earlier test')
+    assert.equal(quoteDialog().querySelectorAll('.quote-picker-item').length, 0)
+    await click(quoteDialog().querySelector('.quote-picker-list button'))
+    assert.deepEqual(calls('getSessionPage').filter(call => call.args[0] === source.id).at(-1).args[1], { before: 281, limit: 300 })
+    await click(quoteDialog().querySelector('.quote-picker-item input'))
+    assert.match(quoteAction().textContent, /2 selected/)
+    await click(quoteAction())
+    await click(chip().querySelector('.quote-chip-preview'))
+    const body = () => quoteDialog()?.querySelector('textarea')
+    assert.match(body().value, /Earlier test message[\s\S]+Recent public answer/)
+    assert.doesNotMatch(body().value, /Recent user question/)
+    await change(body(), '   ')
+    await click(quoteAction())
+    assert.match(quoteDialog().querySelector('[role=alert]').textContent, /nonempty/)
+    await change(body(), 'Edited reference text\n```js\n42\n```')
+    await click(quoteAction())
+    await setDraft('/compact')
+    await click(sendButton())
+    assert.ok(chip(), 'Local commands must not consume the reference')
+    assert.equal(calls('postPrompt').length, 0)
+    assert.ok(bridge.notifications.some(([kind, message]) => kind === 'err' && message === t('contextQuoteLocalCommand')))
+    await setDraft('Use this reference')
+    await click(sendButton())
+    assert.deepEqual(calls('postPrompt')[0].args[1].quoted, [{ title: `2-message reference: ${source.title}`, text: 'Edited reference text\n```js\n42\n```' }])
+  })
+
   await test('5 纯引用发送失败保留 chip，重试来源载荷不变；ensureSession 只返回 mock id', async () => {
     await mount()
     await chooseSession()
@@ -522,7 +569,7 @@ try {
     await click(sendButton())
     assert.equal(calls('postPrompt').length, 1)
     assertPostedQuote(calls('postPrompt')[0])
-    assert.equal(calls('postPrompt')[0].args[1].prompt, expectedTitle(source), 'Quote-only message gets a readable fallback body')
+    assert.equal(calls('postPrompt')[0].args[1].prompt, t('contextQuoteOnlyPrompt'), 'Quote-only message gets a readable fallback body')
     assert.deepEqual(calls('postPrompt')[0].args[1].images, [])
     assert.deepEqual(calls('postPrompt')[0].args[1].files, [])
     assert.ok(chip(), 'Failure must preserve the quote chip after activating the created session')
@@ -583,7 +630,7 @@ try {
     await act(async () => bridge.publish({ running: false }))
     await waitFor(() => calls('postPrompt').length === 1 && bridge.queue.length === 1, 'Failed automatic send must restore its queue message')
     assertPostedQuote(calls('postPrompt')[0], source, active.id)
-    assert.equal(calls('postPrompt')[0].args[1].prompt, expectedTitle(source))
+    assert.equal(calls('postPrompt')[0].args[1].prompt, t('contextQuoteOnlyPrompt'))
     assert.deepEqual(bridge.queue[0].quotes, [expectedQuote()])
     assert.equal(chip().querySelector('.att-name').textContent, expectedTitle(sourceTwo))
     assert.equal(editorApi.serializeEditor(editor()), 'Unsent new draft')
@@ -721,7 +768,7 @@ try {
   assert.deepEqual(bridge.networkAttempts, [], 'All cases remained offline')
   console.log(`\n${passed} PASS, ${failed} FAIL`)
   console.log('Boundary: real SessionsPage/menu/editor/slash/mentions/quote/queue handlers; mocked API/store/SSE/peripheral UI/layout hooks.')
-  console.log('Limitations: no CSS/real-browser geometry, OS file picker, native execCommand/undo, backend or real session creation; wire quoted contains title/text, source id is embedded in text.')
+  console.log('Limitations: no CSS/real-browser geometry, OS file picker, native execCommand/undo, backend or real session creation; jsdom does not implement the native modal top layer.')
   process.exitCode = failed ? 1 : 0
 } finally {
   if (root) await unmount()

@@ -11,6 +11,7 @@ import type {
   PresetSpec,
   ProfileWriteScope,
   ProviderInfo,
+  QuotedContext,
   SessionEnvelope,
   SessionHeader,
   SessionSummary,
@@ -933,8 +934,8 @@ export function postPrompt(
     images?: { name?: string; mime: string; data: string }[]
     /** 引用的本机文件绝对路径(不再上传副本,模型按需读取)。 */
     files?: string[]
-    /** 轨迹引用(标题, 正文);以 injected 上下文消息随本轮注入。 */
-    quoted?: { title: string; text: string }[]
+    /** Explicit context snapshots, kept separate from the visible user message. */
+    quoted?: QuotedContext[]
     /** 显式直调的技能名(user-invocable);后端以「用户显式调用技能」注入正文。 */
     skills?: string[]
     /** 消息来源（user / queue / interject / guide）；仅用于服务端轨迹记录。 */
@@ -1201,6 +1202,7 @@ export interface RewindResult {
   ok: boolean
   toSeq: number
   toMessage: string | null
+  quoted?: QuotedContext[]
   removedEvents: number
   changedFiles: string[]
 }

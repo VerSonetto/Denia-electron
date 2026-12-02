@@ -1,7 +1,7 @@
 import * as api from '../../api'
 import type { ApprovalRequest } from '../../components/ApprovalDialog'
 import type { TrajectoryQuote } from '../../trajectory'
-import type { ModelCatalog, ModelSelection, PermissionMode, SessionEnvelope, QueuedMessage, PastedImage, PendingAttachment, UserMessageImage } from '../../types'
+import type { ModelCatalog, ModelSelection, PermissionMode, SessionEnvelope, QueuedMessage, PastedImage, PendingAttachment, UserMessagePreview } from '../../types'
 import { normalizePermissionChoice, normalizePermissionMode, type PermissionChoice } from '../../types'
 import { resolveSessionReasoningEffort } from '../../modelCatalog'
 
@@ -101,10 +101,15 @@ export function queuedPayload(message: QueuedMessage): OutgoingPayload {
   }
 }
 
-/** 乐观行内容指纹:文本 + 内联图片都参与匹配,避免多条纯图片消息("图片")互相误删。 */
-export function pendingMessageKey(message: { text: string; images?: UserMessageImage[] }): string {
+/** Match accepted user events without storing a second copy of the reference bodies. */
+export function pendingMessageKey(message: UserMessagePreview): string {
   const images = message.images ?? []
-  return `${message.text}\u0000${images.map((image) => `${image.mime}\u0000${image.data}`).join('\u0001')}`
+  const key = `${message.text}\u0000${images.map((image) => `${image.mime}\u0000${image.data}`).join('\u0001')}`
+  if (!message.quoted?.length) return key
+  const content = JSON.stringify(message.quoted.map(({ title, text }) => [title, text]))
+  let hash = 2166136261
+  for (let i = 0; i < content.length; i++) hash = Math.imul(hash ^ content.charCodeAt(i), 16777619)
+  return `${key}\u0002${content.length}:${hash}`
 }
 
 /** 从事件流反向找最近一次 permission-mode(旧三档值映射到新四档)。 */

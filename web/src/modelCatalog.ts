@@ -7,7 +7,11 @@ export const WIRE_PROTOCOLS: readonly {
   id: WireProtocol
   label: string
   /** i18n 键:解释该协议适配的网关形态。 */
-  hintKey: 'protocolCompletionsHint' | 'protocolResponsesHint' | 'protocolMessagesHint'
+  hintKey:
+    | 'protocolCompletionsHint'
+    | 'protocolResponsesHint'
+    | 'protocolMessagesHint'
+    | 'protocolGeminiHint'
 }[] = [
   {
     id: 'openai-completions',
@@ -23,6 +27,11 @@ export const WIRE_PROTOCOLS: readonly {
     id: 'anthropic-messages',
     label: 'messages',
     hintKey: 'protocolMessagesHint',
+  },
+  {
+    id: 'gemini-generate-content',
+    label: 'Gemini',
+    hintKey: 'protocolGeminiHint',
   },
 ] as const
 

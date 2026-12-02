@@ -6,6 +6,7 @@
 
 import type { StreamChunk } from '../core/wire.ts'
 import { streamAnthropic } from './anthropic-messages.ts'
+import { streamGemini } from './gemini-generate-content.ts'
 import { streamOpenAi } from './openai-completions.ts'
 import { streamOpenAiResponses } from './openai-responses.ts'
 import { LlmRequestError, type GenerateRequest } from './types.ts'
@@ -21,6 +22,8 @@ export function streamFor(request: GenerateRequest): AsyncGenerator<StreamChunk>
       return streamOpenAiResponses(request)
     case 'anthropic-messages':
       return streamAnthropic(request)
+    case 'gemini-generate-content':
+      return streamGemini(request)
     default:
       throw new LlmRequestError(
         `未知协议:${String(request.provider.protocol)}`,

@@ -6,7 +6,7 @@ import type { TranscriptNode } from '../fold'
 import { t } from '../i18n'
 import { attach, type SessionPageMeta } from '../sessionStreams'
 import { emptyTotals } from '../stats'
-import type { SessionEnvelope, TodoItem, UserMessageImage } from '../types'
+import type { SessionEnvelope, TodoItem, UserMessagePreview } from '../types'
 import type { TrajectoryQuote } from '../trajectory'
 import { Transcript } from './transcript'
 import {
@@ -91,13 +91,13 @@ export function SessionView({
   /** 内容视图:对话 transcript 或轨迹台账(共用同一事件流订阅)。 */
   view?: 'chat' | 'trajectory'
   /** 已发送未获服务端确认的用户消息(乐观行,渲染在 transcript 尾部)。 */
-  pendingMessages: { text: string; images?: UserMessageImage[] }[]
+  pendingMessages: UserMessagePreview[]
   onTodosChange?: (todos: TodoItem[]) => void
   onRuntimeEvents?: (events: SessionEnvelope[]) => void
   /** 会话已被删除:父级应清空 activeId。 */
   onNotFound?: () => void
   /** 某条乐观消息已被服务端事件确认(从 pending 列表移除)。 */
-  onPendingSettled?: (message: { text: string; images?: UserMessageImage[] }) => void
+  onPendingSettled?: (message: UserMessagePreview) => void
   /** 内容变化时通知父级(对话轴/统计条/贴底跟随)。 */
   onNodesChange?: (nodes: TranscriptNode[]) => void
   /** 全会话用户消息锚点变化时通知父级(轮次轴刻度,不受分页窗口限制)。 */
@@ -272,7 +272,7 @@ export function SessionView({
     const settlePending = (events: SessionEnvelope[]) => {
       for (const event of events) {
         if (event.type === 'user-message' && !event.injected) {
-          settleRef.current?.({ text: event.text, images: event.images })
+          settleRef.current?.({ text: event.text, images: event.images, quoted: event.quoted })
         }
       }
     }

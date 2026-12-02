@@ -12,6 +12,8 @@ const output = join(shots, 'composer-context.mjs')
 await build({ entryPoints: [join(web, 'src/features/conversation/composerContext.ts')],
   outfile: output, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
 const context = await import(pathToFileURL(output).href)
+// 产品只保留跨会话引用：当前对话的消息行不再提供引用入口或片段引用 API。
+assert.equal('buildMessageContextQuote' in context, false, 'Current-dialogue message quotes must stay removed')
 assert.equal(context.sameProjectPath('D:\\Denia\\', 'd:/denia'), true)
 assert.equal(context.sameProjectPath('D:/', 'd:\\'), true)
 assert.equal(context.sameProjectPath('\\\\host\\share\\', '//HOST/share'), true)
@@ -33,25 +35,42 @@ const events = [
     { type: 'tool-call', name: 'bash', arguments: 'PRIVATE ARGUMENTS', id: 'call' },
   ], turn: 1, step: 1 }),
   event(5, { type: 'tool-result', content: 'PRIVATE TOOL', call_id: 'call' }),
+  event(6, { type: 'compaction-summary', summary: 'PRIVATE SUMMARY' }),
+  event(7, { type: 'user-message', text: 'Plain question', quoted: [{ title: 'Ignored', text: 'PRIVATE NESTED QUOTE' }] }),
 ]
-const quote = context.buildSessionContextQuote(session, events, false)
+const dialogue = context.extractDialogueMessages(events)
+const quote = context.buildSessionContextQuote(session, dialogue, { kind: 'recent', hasMoreBefore: false })
 assert.equal(quote.id, 'session:source')
-assert.match(quote.text, /Session: source/)
-assert.match(quote.text, /Project: D:\/Denia/)
+assert.match(quote.title, /参考会话/)
+assert.doesNotMatch(quote.text, /D:\/Denia|Session: source/)
+assert.deepEqual(dialogue.map(({ seq, role }) => [seq, role]), [[2, 'user'], [4, 'assistant'], [7, 'user']])
 assert.match(quote.text, /用户问题/)
 assert.match(quote.text, /回答内容/)
 assert.doesNotMatch(quote.text, /PRIVATE/)
 context.validateContextQuotes([quote])
-assert.throws(() => context.buildSessionContextQuote(session, [events[0]], false), /没有可引用/)
+assert.throws(() => context.buildSessionContextQuote(session, context.extractDialogueMessages([events[0]]), { kind: 'recent', hasMoreBefore: false }), /没有可引用/)
+assert.equal(context.isSessionInReferenceScope({ ...session, project_id: 'here', cwd: 'D:/other-root' }, 'here', 'D:/Denia'), true)
+assert.equal(context.isSessionInReferenceScope({ ...session, project_id: 'other' }, 'here', 'D:/Denia'), false)
 const huge = context.buildSessionContextQuote({ ...session, title: '标题😀'.repeat(100) }, [
-  event(1, { type: 'user-message', text: '旧问题'.repeat(30000) }),
-  event(2, { type: 'assistant-message', blocks: [{ type: 'text', text: '最近回答😀' }], turn: 1, step: 1 }),
-], true)
+  { seq: 1, role: 'user', text: '旧问题'.repeat(30000) },
+  { seq: 2, role: 'assistant', text: '最近回答😀' },
+], { kind: 'recent', hasMoreBefore: true })
 assert.ok(Buffer.byteLength(huge.text) <= 64 * 1024)
 assert.ok(Buffer.byteLength(huge.title) <= 200)
 assert.ok(huge.text.endsWith('最近回答😀'))
-assert.match(huge.text, /较早内容已省略/)
-assert.doesNotMatch(huge.text, /\uFFFD/)
+assert.match(huge.text, /内容已省略/)
+assert.doesNotMatch(huge.text, /旧问题|\uFFFD/)
+const longRecent = context.buildSessionContextQuote(session, [{ seq: 8, role: 'assistant', text: '开头' + '😀'.repeat(18000) }], { kind: 'recent', hasMoreBefore: false })
+assert.match(longRecent.text, /助手 · #8\n开头/)
+assert.match(longRecent.text, /消息过长/)
+context.validateContextQuotes([longRecent])
+const picked = context.buildSessionContextQuote(session, [dialogue[2], dialogue[0]], { kind: 'selected' })
+assert.equal(picked.text, '### 用户 · #2\n用户问题\n\n### 用户 · #7\nPlain question')
+assert.throws(() => context.validateQuoteCommand('/goal meaningful goal', [quote]), /不会发送/)
+assert.throws(() => context.validateQuoteCommand('/plan', [quote]), /不会发送/)
+assert.doesNotThrow(() => context.validateQuoteCommand('/plan do work', [quote]))
+assert.throws(() => context.validateContextQuotes(Array(33).fill(quote)), /32/)
+assert.throws(() => context.validateContextQuotes([{ ...quote, text: 'x'.repeat(65536) + ' ' }]), /64 KiB/)
 context.validateContextQuotes([huge])
 assert.throws(() => context.validateContextQuotes([{ ...quote, text: '中'.repeat(22000) }]), /64 KiB/)
 assert.throws(() => context.validateContextQuotes([{ ...quote, title: '中'.repeat(67) }]), /200/)

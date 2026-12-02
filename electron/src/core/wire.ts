@@ -49,7 +49,15 @@ export type BlockType = 'text' | 'reasoning' | 'tool-call'
 export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string; replay?: { protocol: string; payload: unknown } }
-  | { type: 'tool-call'; id: string; name: string; arguments: string; incomplete?: boolean }
+  | {
+      type: 'tool-call'
+      id: string
+      name: string
+      arguments: string
+      incomplete?: boolean
+      /** Provider-native call item that must be replayed verbatim (signatures). */
+      replay?: { protocol: string; payload: unknown }
+    }
 
 export interface TokenUsage {
   inputTokens: number
@@ -193,6 +201,11 @@ export interface RequestHeaderSnapshot {
   tools?: ToolSchema[]
 }
 
+export interface QuotedContext {
+  title: string
+  text: string
+}
+
 /** Session events the TypeScript host emits (subset of the Rust union). */
 export type SessionEvent =
   | { type: 'agent-inbox'; id: string; text: string; source: string }
@@ -207,6 +220,8 @@ export type SessionEvent =
       injected: boolean
       channel?: string
       images?: ImageData[]
+      /** Explicitly attached reference snapshots; never part of the display text. */
+      quoted?: QuotedContext[]
     }
   | { type: 'system-prompt'; turn: number; step: number; text: string }
   | { type: 'assistant-chunk'; turn: number; step: number; chunk: StreamChunk }

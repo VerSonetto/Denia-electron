@@ -517,7 +517,11 @@ export function ProviderModal({
               <Field label={t('baseURLLabel')} hint={t('llm.field.baseURLHint')} error={errors.baseURL}>
                 <TextInput
                   mono
-                  placeholder="https://gateway.example.com/v1"
+                  placeholder={
+                    protocol === 'gemini-generate-content'
+                      ? 'https://generativelanguage.googleapis.com/v1beta'
+                      : 'https://gateway.example.com/v1'
+                  }
                   value={baseURL}
                   onChange={setBaseURL}
                   onCommit={() => void flushNow()}

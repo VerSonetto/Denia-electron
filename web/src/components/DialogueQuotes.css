@@ -1,0 +1,112 @@
+.quote-dialog {
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 18px;
+  border: 1px solid var(--border-l2);
+  border-radius: 16px;
+  background: var(--bg-layer-1);
+  color: var(--label-primary);
+  box-shadow: 0 16px 60px rgb(0 0 0 / 24%);
+}
+
+.quote-dialog[open], .quote-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quote-dialog::backdrop { background: rgb(0 0 0 / 42%); }
+.quote-dialog h2, .quote-dialog p { margin: 0; }
+.quote-dialog h2 { font-size: 17px; }
+.quote-dialog-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-dialog-meta, .quote-dialog-error { font-size: 12px; overflow-wrap: anywhere; }
+.quote-dialog-meta { color: var(--label-secondary); }
+.quote-dialog-error { color: var(--error); }
+
+.quote-editor label { display: grid; gap: 6px; font-size: 13px; }
+.quote-dialog input:not([type='checkbox']), .quote-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg-layer-2);
+  border: 1px solid var(--border-l2);
+  border-radius: 8px;
+}
+.quote-dialog textarea {
+  height: clamp(100px, 38dvh, 340px);
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.quote-picker-list {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-height: 64px;
+  max-height: 44dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.quote-picker-item { display: flex; align-items: start; gap: 9px; padding: 7px 8px; border-radius: 7px; cursor: pointer; }
+.quote-picker-item:hover, .quote-picker-item:focus-within { background: var(--hover-fill); }
+.quote-picker-summary { display: grid; min-width: 0; gap: 3px; font-size: 12px; }
+.quote-picker-summary > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: var(--label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.quote-dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
+.quote-dialog-footer .quote-dialog-meta { margin-right: auto; }
+.quote-dialog button {
+  padding: 6px 10px;
+  border: 1px solid var(--border-l2);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.quote-dialog button:hover:not(:disabled) { background: var(--hover-fill); }
+.quote-dialog .quote-dialog-primary { background: var(--accent); color: var(--accent-on); }
+.quote-dialog .quote-dialog-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.06); }
+.quote-dialog button:disabled { opacity: 0.48; cursor: default; }
+
+.quote-chip-preview {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.quote-chip-preview:hover { color: var(--label-primary); }
+.quote-chip-preview:disabled { cursor: default; }
+.quote-chip-preview svg, .message-quote summary svg { flex: none; }
+
+.message-quotes { max-width: 100%; display: grid; gap: 4px; }
+.message-quote {
+  min-width: 0;
+  padding: 6px 9px;
+  border-inline-start: 2px solid var(--border-l2);
+  border-radius: 5px;
+  background: var(--bg-layer-1);
+  color: var(--label-secondary);
+  font-size: 12px;
+}
+.message-quote summary { cursor: pointer; }
+.message-quote summary svg { vertical-align: -2px; margin-inline-end: 5px; }
+.message-quote summary span { overflow-wrap: anywhere; }
+.message-quote-text { max-height: 320px; overflow: auto; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }

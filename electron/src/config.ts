@@ -18,7 +18,11 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { isRecord } from './core/util.ts'
 
-export type WireProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
+export type WireProtocol =
+  | 'openai-completions'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'gemini-generate-content'
 
 export interface ProviderModelConfig {
   id: string
@@ -181,7 +185,10 @@ function resolveSecret(ref: string | undefined, credentials: CredentialRefs): st
 // —— providers ——
 
 function normalizeProtocol(value: unknown): WireProtocol {
-  return value === 'openai-responses' || value === 'anthropic-messages' || value === 'openai-completions'
+  return value === 'openai-responses' ||
+    value === 'anthropic-messages' ||
+    value === 'gemini-generate-content' ||
+    value === 'openai-completions'
     ? value
     : 'openai-completions'
 }

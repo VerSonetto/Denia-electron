@@ -707,7 +707,7 @@ context_window?: number, } | { "type": "retry-attempt", turn: number, step: numb
 
 export type BlockType = "text" | "reasoning" | "tool-call";
 
-export type ContentBlock = { "type": "text", text: string, } | { "type": "reasoning", text: string, replay?: ReasoningReplay, } | { "type": "tool-call", id: string, name: string, arguments: string, incomplete?: boolean, };
+export type ContentBlock = { "type": "text", text: string, } | { "type": "reasoning", text: string, replay?: ReasoningReplay, } | { "type": "tool-call", id: string, name: string, arguments: string, incomplete?: boolean, replay?: ReasoningReplay, };
 
 export type ReasoningReplay = { protocol: string, payload: unknown, };
 

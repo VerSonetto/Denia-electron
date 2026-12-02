@@ -13,7 +13,7 @@ import {
   withCompacting,
   type TranscriptNode,
 } from '../fold'
-import type { UserMessageImage } from '../types'
+import type { UserMessagePreview } from '../types'
 import { UserMessageBubble } from './UserMessageImages'
 import { ViewportRow } from './ViewportRow'
 import { NodeView } from './transcript/NodeView'
@@ -35,7 +35,7 @@ export function Transcript({
   /** 会话头 cwd:收尾产物行里相对路径的锚点。 */
   cwd?: string | null
   /** 已发送未获确认的用户消息:渲染为尾部"发送中"行。 */
-  pendingMessages?: { text: string; images?: UserMessageImage[] }[]
+  pendingMessages?: UserMessagePreview[]
   /**
    * 压缩进行中:传发起时刻则在尾部挂占位行,传 null/undefined 不挂。
    * 压缩结束(成功或失败)由父级置回 null,摘要作为 compaction 事件到达。
@@ -143,7 +143,7 @@ export function Transcript({
       })}
       {pendingMessages.map((message, index) => (
         <div className="user-row" key={`pending-${index}`} data-user-anchor="pending">
-          <UserMessageBubble text={message.text} images={message.images} pending />
+          <UserMessageBubble {...message} pending />
         </div>
       ))}
       {workStartedAt !== undefined && <WorkIndicator startedAt={workStartedAt} />}

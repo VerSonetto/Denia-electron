@@ -1,7 +1,22 @@
 // Shared wire types live in the frozen Rust/serde bindings; UI-only types stay here.
-import type { ModelSelection, LlmFailure, TokenUsage, StreamChunk, FinishReason, ContentBlock, TurnEndReason, TodoItem, AskOption, AskQuestion, AskAnswer, AskOutcome, AskResolution, PermissionMode, GoalStatus, GoalOp, SessionEnvelope, PresetFeatures, PresetSpec, SessionHeader as WireSessionHeader, ImageData as UserMessageImage, SubagentProfile, SubagentProfileView, SubagentInlineSpec, ToolSelection, ModelChoice, PermissionCeiling, ProfileSource, ProfileWriteScope, ProfileColor, ProfileDiagnostic, SubagentCatalogEntry, SubagentDescriptor } from './generated/core'
-export type { ModelSelection, LlmFailure, TokenUsage, StreamChunk, FinishReason, ContentBlock, TurnEndReason, TodoItem, AskOption, AskQuestion, AskAnswer, AskOutcome, AskResolution, PermissionMode, GoalStatus, GoalOp, SessionEnvelope, PresetFeatures, PresetSpec, UserMessageImage, SubagentProfile, SubagentProfileView, SubagentInlineSpec, ToolSelection, ModelChoice, PermissionCeiling, ProfileSource, ProfileWriteScope, ProfileColor, ProfileDiagnostic, SubagentCatalogEntry, SubagentDescriptor }
+import type { ModelSelection, LlmFailure, TokenUsage, StreamChunk, FinishReason, ContentBlock, TurnEndReason, TodoItem, AskOption, AskQuestion, AskAnswer, AskOutcome, AskResolution, PermissionMode, GoalStatus, GoalOp, SessionEnvelope as WireSessionEnvelope, PresetFeatures, PresetSpec, SessionHeader as WireSessionHeader, ImageData as UserMessageImage, SubagentProfile, SubagentProfileView, SubagentInlineSpec, ToolSelection, ModelChoice, PermissionCeiling, ProfileSource, ProfileWriteScope, ProfileColor, ProfileDiagnostic, SubagentCatalogEntry, SubagentDescriptor } from './generated/core'
+export type { ModelSelection, LlmFailure, TokenUsage, StreamChunk, FinishReason, ContentBlock, TurnEndReason, TodoItem, AskOption, AskQuestion, AskAnswer, AskOutcome, AskResolution, PermissionMode, GoalStatus, GoalOp, PresetFeatures, PresetSpec, UserMessageImage, SubagentProfile, SubagentProfileView, SubagentInlineSpec, ToolSelection, ModelChoice, PermissionCeiling, ProfileSource, ProfileWriteScope, ProfileColor, ProfileDiagnostic, SubagentCatalogEntry, SubagentDescriptor }
 export type SessionHeader = WireSessionHeader & { agent_preset?: string }
+
+export interface QuotedContext {
+  title: string
+  text: string
+}
+
+/** Electron adds an optional reference snapshot to the existing user event. */
+export type SessionEnvelope = Exclude<WireSessionEnvelope, { type: 'user-message' }>
+  | (Extract<WireSessionEnvelope, { type: 'user-message' }> & { quoted?: QuotedContext[] })
+
+export interface UserMessagePreview {
+  text: string
+  images?: UserMessageImage[]
+  quoted?: QuotedContext[]
+}
 
 /** 定义目录响应：有效项 + 被覆盖项 + 诊断（来源元数据由服务端生成）。 */
 export interface SubagentCatalogView {
@@ -105,7 +120,11 @@ export interface ModelCatalogFailure {
 }
 
 /** 网关路由的线上协议(与 Rust `WireProtocol` 的 serde 标识对齐)。 */
-export type WireProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
+export type WireProtocol =
+  | 'openai-completions'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'gemini-generate-content'
 
 export interface ModelCatalog {
   routableProviders: string[]

@@ -32,12 +32,13 @@ import { SessionView } from '../components/SessionView';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { StatsBar } from '../components/StatsBar';
 import { ComposerAttachments } from '../components/ComposerAttachments';
+import { QuoteDraftDialog, SessionQuotePicker } from '../components/DialogueQuoteDialogs';
 import { ComposerEditor } from '../components/ComposerEditor';
 import { ComposerMenus } from '../components/ComposerMenus';
 import { ComposerToolbar } from '../components/ComposerToolbar';
 import { ChildSubagentBanner } from '../components/ChildSubagentBanner';
 import { RewindDialog } from '../components/RewindDialog';
-import { buildSessionContextQuote, validateContextQuotes } from '../features/conversation/composerContext';
+import { validateContextQuotes, validateQuoteCommand } from '../features/conversation/composerContext';
 import { PlanReviewPanel } from '../components/PlanReviewPanel';
 import { PlanPreviewPanel } from '../components/PlanPreviewPanel';
 import { ApprovalDialog } from '../components/ApprovalDialog';
@@ -56,7 +57,7 @@ import { RuntimePanel } from '../components/RuntimePanel';
 import { GoalBar } from '../components/GoalBar';
 import { QueuedMessagePanel } from '../components/QueuedMessagePanel';
 import { ConversationAxis } from '../components/ConversationAxis';
-import type { AskAnswer, PendingAttachment, QueuedMessage, SessionSummary, UserMessageImage, ProjectRecord } from '../types';
+import type { AskAnswer, PendingAttachment, QueuedMessage, SessionSummary, UserMessagePreview, ProjectRecord } from '../types';
 
 export default function SessionsPage({
   activeId,
@@ -146,9 +147,7 @@ export default function SessionsPage({
   // 产出,晚于该 hook,故走 ref 转发(页面每渲染重赋)。
   const applyDraftRef = useRef<(text: string) => void>(() => {})
   // 已发送未获服务端确认的用户消息(乐观行)。
-  const [pendingMessages, setPendingMessages] = useState<
-    { text: string; images?: UserMessageImage[] }[]
-  >([])
+  const [pendingMessages, setPendingMessages] = useState<UserMessagePreview[]>([])
   // 回退成功后递增,强制重挂载 SessionView 重新拉快照。
   const [transcriptReloadTick, setTranscriptReloadTick] = useState(0)
   /**
@@ -248,6 +247,7 @@ export default function SessionsPage({
     setOptimizedPrompt(null)
     originalPromptRef.current = ''
   }, [inputHistory.resetBrowse])
+  const contextProjectId = activeId ? activeSession?.project_id ?? null : activeProject?.id ?? null
   const contextProjectPath = activeId ? activeSession?.cwd ?? null : activeProject?.dirs[0] ?? null
   const mentionCwd = activeSession?.cwd_alive === false ? null : contextProjectPath
   const { mentionOpen, mentionItems, mentionLoading, mentionQuery, mentionActive, setMentionActive,
@@ -355,6 +355,7 @@ export default function SessionsPage({
     applyDraft,
     setPastedImages,
     setAttachments,
+    setTrajQuotes,
     setQueuedMessages,
     setPendingMessages,
     clearNodes,
@@ -401,6 +402,38 @@ export default function SessionsPage({
   const contextSelectionRef = useRef({ start: 0, end: 0 })
   const contextQuotesRef = useRef(trajQuotes)
   contextQuotesRef.current = trajQuotes
+  const canQuote = composerReady && !inert && !optimizing && !sending
+  const quoteScope = canQuote ? JSON.stringify([composerScope, contextProjectId, contextProjectPath]) : null
+  const quoteScopeRef = useRef(quoteScope)
+  quoteScopeRef.current = quoteScope
+  const [quoteDialog, setQuoteDialog] = useState<(
+    { kind: 'session'; session: SessionSummary; page: api.SessionPageResponse }
+    | { kind: 'edit'; quote: TrajectoryQuote }
+  ) & { scope: string } | null>(null)
+  useEffect(() => setQuoteDialog(null), [quoteScope])
+
+  const focusAfterQuote = useCallback(() => {
+    requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true }))
+  }, [])
+
+  const saveQuote = useCallback((quote: TrajectoryQuote) => {
+    if (!quoteScopeRef.current) return
+    const previous = contextQuotesRef.current
+    const next = previous.some(item => item.id === quote.id)
+      ? previous.map(item => item.id === quote.id ? quote : item)
+      : [...previous, quote]
+    validateContextQuotes(next)
+    contextQuotesRef.current = next
+    setTrajQuotes(next)
+  }, [])
+
+  const closeQuoteDialog = () => setQuoteDialog(null)
+  const confirmQuoteDialog = (quote: TrajectoryQuote) => {
+    saveQuote(quote)
+    closeQuoteDialog()
+    notify('ok', t('contextQuoteAdded'))
+    focusAfterQuote()
+  }
 
   const openContextMenu = () => {
     const editor = promptRef.current
@@ -437,16 +470,10 @@ export default function SessionsPage({
   }
 
   const addContextSession = async (session: SessionSummary, signal: AbortSignal) => {
+    if (!quoteScope) throw new Error(t('contextLoading'))
     const page = await api.getSessionPage(session.id, { limit: 300 }, signal)
-    if (signal.aborted) return
-    const quote = buildSessionContextQuote(session, page.events, page.hasMoreBefore)
-    const next = [...contextQuotesRef.current.filter(item => item.id !== quote.id), quote]
-    validateContextQuotes(next)
-    contextQuotesRef.current = next
-    setTrajQuotes(next)
-    promptRef.current?.focus({ preventScroll: true })
-    closeMention()
-    closeSlash()
+    if (signal.aborted || quoteScopeRef.current !== quoteScope) return
+    setQuoteDialog({ kind: 'session', session, page, scope: quoteScope })
   }
 
   const { onEditorPaste, onPickFiles } = useComposerAttachments({
@@ -610,11 +637,14 @@ export default function SessionsPage({
   /* ---- 轨迹引用:芯片挂到输入框上方,随消息注入(与粘贴图片一致) ---- */
 
   const handleQuote = useCallback((quote: TrajectoryQuote) => {
-    setTrajQuotes((previous) => [...previous, quote])
-    // 引用动作来自轨迹视图:切回对话视图,在输入框上方补写问题后发送。
-    setView('chat')
-    notify('ok', t('trajQuoted'))
-  }, [])
+    if (!quoteScopeRef.current) return
+    try {
+      saveQuote(quote)
+      setView('chat')
+      notify('ok', t('contextQuoteAdded'))
+      focusAfterQuote()
+    } catch (error) { notify('err', error instanceof Error ? error.message : String(error)) }
+  }, [saveQuote, focusAfterQuote])
 
   /* ---- 传给 SessionView 的回调:引用必须稳定 ----
    * 这些回调一路透传到 transcript 的 NodeView(memo 化)。若在 JSX 里写内联
@@ -647,7 +677,9 @@ export default function SessionsPage({
 
   const handleLoopContinue = useCallback(() => {
     // 死循环保护提示行的「继续」:程序化发送继续消息。
-    void postMessageRef.current('继续', { clearInput: false })
+    void postMessageRef.current('继续', {
+      clearInput: false, payload: { images: [], attachments: [], quotes: [] },
+    })
   }, [])
 
   const handleAskSettle = async (answers: AskAnswer[], cancel: boolean) => {
@@ -749,8 +781,16 @@ export default function SessionsPage({
         : outgoingAttachments.length > 0
           ? outgoingAttachments[0].name
           : outgoingQuotes.length > 0
-            ? outgoingQuotes[0].title
+            ? t('contextQuoteOnlyPrompt')
             : text)
+    const command = parseLeadingCommand(text)
+    try {
+      validateContextQuotes(outgoingQuotes)
+      validateQuoteCommand(text, outgoingQuotes)
+    } catch (error) {
+      notify('err', error instanceof Error ? error.message : String(error))
+      return false
+    }
     // 粘贴图片:模型必须标记为可识图,否则拒绝整条发送。
     if (outgoingImages.length > 0 && !ensureVision()) return false
     // 发送 = 用户要看回复:立即恢复吸底,不等 202——服务端可能先于
@@ -778,9 +818,6 @@ export default function SessionsPage({
       if (wasHero && agentPresetChoice) {
         await api.setSessionAgentPreset(id, agentPresetChoice)
       }
-      // 斜杠命令裁定(单一发送咽喉:手动发送/队列自动发送/立即发送共用);
-      // 命令优先于技能(行认领)。
-      const command = parseLeadingCommand(text)
       // 命令裁定看原文(占位文案不该被当成命令);实际发往模型的正文用
       // outgoingText —— 无正文时它已经兜底成图片/附件/引用的可读摘要。
       let body = outgoingText
@@ -852,7 +889,7 @@ export default function SessionsPage({
         body,
         skillEntries.map((skill) => skill.name),
       )
-      validateContextQuotes(outgoingQuotes)
+      const quoted = outgoingQuotes.map(({ title, text }) => ({ title, text }))
       // 附件:直接引用本机路径,不再读内容上传。大文件只是路径一条,不占带宽。
       const uploadedPaths = outgoingAttachments.map((attachment) => attachment.path)
       await api.postPrompt(id, {
@@ -862,16 +899,16 @@ export default function SessionsPage({
         reasoningEffort: selection?.reasoningEffort,
         images: outgoingImages.map(({ name, mime, data }) => ({ name, mime, data })),
         files: uploadedPaths,
-        quoted: outgoingQuotes.map(({ title, text }) => ({ title, text })),
+        quoted,
         skills: skillNames.length > 0 ? skillNames : undefined,
         source: options?.source ?? 'user',
       })
       // 发送成功后立即打开 follow,收流式增量;不要等 running SSE 才建连。
       ensureFollowing(id)
       void inputHistory.refresh()
-      const sentImages: UserMessageImage[] = outgoingImages.map(({ mime, data }) => ({ mime, data }))
+      const sentImages = outgoingImages.map(({ mime, data }) => ({ mime, data }))
       // 收到 202:服务端已接单,立即乐观反馈(running 也由服务端 SSE 推送)。
-      pushPending(body, sentImages.length > 0 ? sentImages : undefined)
+      pushPending({ text: body, images: sentImages, quoted })
       setRunningStatus(id, true)
       if (options?.clearInput !== false) {
         // 仅"输入框发送"清空输入区;队列自动发送不清空(用户可能正在打字)。
@@ -918,6 +955,13 @@ export default function SessionsPage({
     // 是否立即投递:插话打断当前轮次后发送,引导交给模型在步骤边界接收;
     // 「每次询问」保留原行为,由队列条目上的选择器决定。
     if (running) {
+      try {
+        validateContextQuotes(trajQuotes)
+        validateQuoteCommand(trimmed, trajQuotes)
+      } catch (error) {
+        notify('err', error instanceof Error ? error.message : String(error))
+        return
+      }
       const defaultAction = peekQueueDefaultAction()
       const queued = enqueueMessage(trimmed)
       if (defaultAction === 'interject') {
@@ -1077,6 +1121,7 @@ export default function SessionsPage({
         quotes={trajQuotes}
         images={pastedImages}
         attachments={attachments}
+        onEditQuote={quoteScope ? quote => setQuoteDialog({ kind: 'edit', quote, scope: quoteScope }) : undefined}
         onRemoveQuote={(id) => setTrajQuotes((previous) => previous.filter((q) => q.id !== id))}
         onRemoveImage={(index) => setPastedImages((previous) => previous.filter((_, i) => i !== index))}
         onRemoveAttachment={(index) => setAttachments((previous) => previous.filter((_, i) => i !== index))}
@@ -1132,6 +1177,7 @@ export default function SessionsPage({
         promptEmpty={promptEmpty}
         primaryStops={primaryStops}
         contextProjectPath={contextProjectPath}
+        contextProjectId={contextProjectId}
         filesAvailable={activeSession?.cwd_alive !== false}
         activeId={activeId}
         sessions={sessions}
@@ -1168,6 +1214,11 @@ export default function SessionsPage({
       data-compact={layoutFit !== 'wide' || undefined}
       data-tight={layoutFit === 'tight' || undefined}
     >
+      {quoteDialog && quoteDialog.scope === quoteScope && (quoteDialog.kind === 'session'
+        ? <SessionQuotePicker key={quoteDialog.session.id} session={quoteDialog.session} page={quoteDialog.page}
+            onSave={confirmQuoteDialog} onClose={closeQuoteDialog} />
+        : <QuoteDraftDialog key={quoteDialog.quote.id} quote={quoteDialog.quote}
+            onSave={confirmQuoteDialog} onClose={closeQuoteDialog} />)}
       {phase === 'hero' && !secondary && activeProject && onToggleSidePane && (
         <button
           type="button"
@@ -1253,7 +1304,7 @@ export default function SessionsPage({
                   onJumpSettled={handleJumpSettled}
                   onRewind={handleRewindClick}
                   onFork={handleForkClick}
-                  onQuote={handleQuote}
+                  onQuote={canQuote ? handleQuote : undefined}
                   onLoopContinue={handleLoopContinue}
                 />
               </ErrorBoundary>

@@ -2,13 +2,15 @@ import type { TrajectoryQuote } from '../trajectory'
 import type { PastedImage, PendingAttachment } from '../types'
 import { t } from '../i18n'
 import { isGenericImageName } from '../userImages'
-import { IconBranch, IconClose, IconFile } from './icons'
+import { Quotes } from '@phosphor-icons/react'
+import { IconClose, IconFile } from './icons'
 
 /** 输入框上方的附件区:轨迹引用、粘贴图片与路径附件。 */
 export function ComposerAttachments({
   quotes,
   images,
   attachments,
+  onEditQuote,
   onRemoveQuote,
   onRemoveImage,
   onRemoveAttachment,
@@ -16,6 +18,7 @@ export function ComposerAttachments({
   quotes: TrajectoryQuote[]
   images: PastedImage[]
   attachments: PendingAttachment[]
+  onEditQuote?: (quote: TrajectoryQuote) => void
   onRemoveQuote: (id: string) => void
   onRemoveImage: (index: number) => void
   onRemoveAttachment: (index: number) => void
@@ -25,13 +28,16 @@ export function ComposerAttachments({
     <div className="composer-attachments">
       {quotes.map((quote) => (
         <span className="att-chip traj-quote-chip" key={quote.id}>
-          <IconBranch size={12} />
-          <span className="att-name" title={quote.title}>
-            {quote.title}
-          </span>
+          <button type="button" className="quote-chip-preview" disabled={!onEditQuote}
+            title={t('contextQuoteEdit')} aria-label={`${t('contextQuoteEdit')}: ${quote.title}`}
+            onClick={() => onEditQuote?.(quote)}>
+            <Quotes size={13} />
+            <span className="att-name">{quote.title}</span>
+          </button>
           <button
             type="button"
             className="att-remove"
+            aria-label={`${t('removeAttachment')}: ${quote.title}`}
             title={t('removeAttachment')}
             onClick={(event) => {
               event.stopPropagation()

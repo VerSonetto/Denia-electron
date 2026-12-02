@@ -13,7 +13,7 @@ import {
   type QueueUpdatedDetail,
 } from './queueScheduler';
 import { peekModelSelection } from '../../modelSelectionStore';
-import type { QueuedMessage, PendingAttachment, UserMessageImage } from '../../types';
+import type { QueuedMessage, PendingAttachment, UserMessagePreview } from '../../types';
 import type { TrajectoryQuote } from '../../trajectory';
 
 export type PostMessageFn = (
@@ -69,7 +69,7 @@ export function useMessageQueue({
   pastedImages: PastedImage[]
   attachments: PendingAttachment[]
   trajQuotes: TrajectoryQuote[]
-  setPendingMessages: Dispatch<SetStateAction<{ text: string; images?: UserMessageImage[] }[]>>
+  setPendingMessages: Dispatch<SetStateAction<UserMessagePreview[]>>
 }) {
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([])
   const queuedMessagesRef = useRef(queuedMessages)
@@ -202,7 +202,7 @@ export function useMessageQueue({
   const CONFIRM_TTL_MS = 2000
   const confirmedRef = useRef(new Map<string, number>())
 
-  const settlePending = useCallback((message: { text: string; images?: UserMessageImage[] }) => {
+  const settlePending = useCallback((message: UserMessagePreview) => {
     const key = pendingMessageKey(message)
     const now = Date.now()
     // 惰性清理:快照重放会写入大量历史 key,过期项在读路径顺手删。
@@ -221,8 +221,7 @@ export function useMessageQueue({
     })
   }, [])
 
-  const pushPending = useCallback((text: string, images?: UserMessageImage[]) => {
-    const message = { text, images }
+  const pushPending = useCallback((message: UserMessagePreview) => {
     const key = pendingMessageKey(message)
     const expiresAt = confirmedRef.current.get(key)
     if (expiresAt !== undefined) {

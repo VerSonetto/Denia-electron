@@ -432,6 +432,177 @@ test('anthropic-messages maps content blocks and usage', async () => {
   }
 })
 
+test('gemini-generate-content maps thoughts, text, tool calls and usage', async () => {
+  const captured: Captured = { path: '', body: {} }
+  const mock = await startMock((path) => {
+    assert.match(path, /\/models\/mock-1:streamGenerateContent\?alt=sse$/)
+    return [
+      sse({ candidates: [{ content: { role: 'model', parts: [{ text: '想一下', thought: true }] } }] }),
+      sse({
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ text: '。', thought: true, thoughtSignature: 'sig-thought' }],
+          },
+        }],
+      }),
+      sse({ candidates: [{ content: { role: 'model', parts: [{ text: '你好' }] } }] }),
+      sse({
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{
+              functionCall: { id: 'call_1', name: 'read_file', args: { path: 'a' } },
+              thoughtSignature: 'sig-call',
+            }],
+          },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: {
+          promptTokenCount: 20,
+          candidatesTokenCount: 9,
+          cachedContentTokenCount: 5,
+          thoughtsTokenCount: 3,
+        },
+      }),
+    ].join('')
+  }, captured)
+
+  try {
+    const chunks = await collect(
+      streamFor({
+        provider: provider('gemini-generate-content', mock.baseURL),
+        model: 'mock-1',
+        system: 'SYS',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [{
+          name: 'read_file',
+          description: 'read',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string', description: 'p' } },
+            required: ['path'],
+            additionalProperties: false,
+          },
+        }],
+      }),
+    )
+    assert.deepEqual(settledBlocks(chunks), [
+      {
+        type: 'reasoning',
+        text: '想一下。',
+        replay: {
+          protocol: 'gemini-generate-content',
+          payload: { text: '想一下。', thought: true, thoughtSignature: 'sig-thought' },
+        },
+      },
+      { type: 'text', text: '你好' },
+      {
+        type: 'tool-call',
+        id: 'call_1',
+        name: 'read_file',
+        arguments: '{"path":"a"}',
+        replay: {
+          protocol: 'gemini-generate-content',
+          payload: {
+            functionCall: { id: 'call_1', name: 'read_file', args: { path: 'a' } },
+            thoughtSignature: 'sig-call',
+          },
+        },
+      },
+    ])
+    assert.deepEqual(chunks.find((chunk) => chunk.type === 'usage')?.usage, {
+      inputTokens: 15,
+      outputTokens: 9,
+      reasoningTokens: 3,
+      cacheReadTokens: 5,
+    })
+    assert.deepEqual(chunks.find((chunk) => chunk.type === 'finish')?.reason, { kind: 'tool-calls' })
+    assert.deepEqual(captured.body.systemInstruction, { parts: [{ text: 'SYS' }] })
+    assert.deepEqual(captured.body.contents, [{ role: 'user', parts: [{ text: 'hi' }] }])
+    assert.deepEqual(captured.body.tools, [{
+      functionDeclarations: [{
+        name: 'read_file',
+        description: 'read',
+        parameters: {
+          type: 'OBJECT',
+          properties: { path: { type: 'STRING', description: 'p' } },
+          required: ['path'],
+        },
+      }],
+    }])
+  } finally {
+    await mock.close()
+  }
+})
+
+test('gemini-generate-content replays thought and call signatures across a tool step', async () => {
+  const protocol = 'gemini-generate-content'
+  const thought = { text: '先想', thought: true, thoughtSignature: 'sig-thought' }
+  const call = {
+    functionCall: { id: 'call_1', name: 'lookup', args: { query: 'x' } },
+    thoughtSignature: 'sig-call',
+  }
+  const { blocks, history, body } = await toolRoundTrip(protocol, [
+    sse({
+      candidates: [{
+        content: { role: 'model', parts: [thought, call] },
+        finishReason: 'STOP',
+      }],
+      usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2 },
+    }),
+  ].join(''))
+
+  assert.deepEqual(blocks, [
+    replayBlock(protocol, thought, '先想'),
+    {
+      type: 'tool-call',
+      id: 'call_1',
+      name: 'lookup',
+      arguments: '{"query":"x"}',
+      replay: { protocol, payload: call },
+    },
+  ])
+  assert.equal(history[1]?.reasoningContent, '先想')
+  assert.deepEqual(body.contents, [
+    { role: 'user', parts: [{ text: 'look it up' }] },
+    {
+      role: 'model',
+      parts: [
+        thought,
+        { functionCall: { name: 'lookup', args: { query: 'x' }, id: 'call_1' }, thoughtSignature: 'sig-call' },
+      ],
+    },
+    {
+      role: 'user',
+      parts: [{
+        functionResponse: { name: 'lookup', id: 'call_1', response: { result: 'found' } },
+      }],
+    },
+  ])
+})
+
+test('gemini-generate-content reports mid-stream provider errors', async () => {
+  const mock = await startMock(() => sse({
+    error: { code: 400, message: 'bad request', status: 'INVALID_ARGUMENT' },
+  }), { path: '', body: {} })
+  try {
+    await assert.rejects(
+      collect(streamFor({
+        provider: provider('gemini-generate-content', mock.baseURL),
+        model: 'mock-1',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+      })),
+      (error: unknown) => error instanceof LlmRequestError &&
+        error.code === 'INVALID_ARGUMENT' &&
+        error.message === 'bad request',
+    )
+  } finally {
+    await mock.close()
+  }
+})
+
 const anthropicStream = (text = 'ok'): string =>
   [
     sse({ type: 'message_start', message: { usage: { input_tokens: 8 } } }, 'message_start'),
@@ -458,6 +629,15 @@ const chatStream = (): string =>
     'data: [DONE]\n\n',
   ].join('')
 
+const geminiStream = (text = 'ok'): string =>
+  sse({
+    candidates: [{
+      content: { role: 'model', parts: [{ text }] },
+      finishReason: 'STOP',
+    }],
+    usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2 },
+  })
+
 const responsesStream = (): string =>
   [
     sse({
@@ -482,12 +662,19 @@ const replayBlock = (protocol: string, payload: unknown, text = ''): ContentBloc
 })
 
 /** Settle the first stream exactly as the loop does, add its tool result, then send that history. */
-async function toolRoundTrip(protocol: 'openai-responses' | 'anthropic-messages', firstStep: string) {
+async function toolRoundTrip(
+  protocol: 'openai-responses' | 'anthropic-messages' | 'gemini-generate-content',
+  firstStep: string,
+) {
   const captured: Captured = { path: '', body: {} }
   let requests = 0
   const mock = await startMock(() => {
     if (++requests === 1) return firstStep
-    return protocol === 'openai-responses' ? responsesStream() : anthropicStream()
+    return protocol === 'openai-responses'
+      ? responsesStream()
+      : protocol === 'gemini-generate-content'
+        ? geminiStream()
+        : anthropicStream()
   }, captured)
   try {
     const request = {

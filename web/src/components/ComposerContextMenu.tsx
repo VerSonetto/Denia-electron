@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import * as api from '../api'
 import type { MentionCandidate } from '../api'
-import { sameProjectPath } from '../features/conversation/composerContext'
+import { isSessionInReferenceScope } from '../features/conversation/composerContext'
+import { sessionDisplayTitle } from '../sessionDisplay'
 import { t } from '../i18n'
 import type { SessionSummary } from '../types'
 import { ChatCircleText, ClipboardText, FileText, FolderOpen, MagnifyingGlass, Paperclip, Plus, Target, Terminal, X } from '@phosphor-icons/react'
@@ -13,6 +14,7 @@ export interface ComposerContextMenuProps {
   filesAvailable?: boolean
   panelAnchorRef?: RefObject<HTMLElement | null>
   projectPath: string | null
+  projectId?: string | null
   activeId: string | null
   sessions: SessionSummary[]
   commands: Array<{ name: string; label: string; description: string }>
@@ -39,7 +41,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 
 /** The page owns insertion and editor focus; this menu only selects context. */
 export function ComposerContextMenu(props: ComposerContextMenuProps) {
-  const { disabled = false, filesAvailable = true, projectPath, activeId, sessions, commands } = props
+  const { disabled = false, filesAvailable = true, projectPath, projectId, activeId, sessions, commands } = props
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [files, setFiles] = useState<MentionCandidate[]>([])
@@ -92,7 +94,7 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
 
   useLayoutEffect(() => {
     close()
-  }, [projectPath, disabled, activeId, close])
+  }, [projectPath, projectId, disabled, activeId, close])
 
   useLayoutEffect(() => {
     if (visible) searchRef.current?.focus({ preventScroll: true })
@@ -158,7 +160,7 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
       if (controller.signal.aborted || sessionAbortRef.current !== controller || !openRef.current
         || latestRef.current.disabled || latestRef.current.projectPath !== projectPath) return
       sessionAbortRef.current = null
-      close() // onSession has already restored the editor's focus.
+      close() // A successful selection hands focus to the quote picker.
     } catch (error: unknown) {
       if (controller.signal.aborted || sessionAbortRef.current !== controller || !openRef.current
         || latestRef.current.disabled || latestRef.current.projectPath !== projectPath) return
@@ -195,12 +197,14 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
     },
   }))
   const sessionItems: MenuItem[] = sessions.filter(session => session.id !== activeId
-    && sameProjectPath(session.cwd, projectPath)
-    && (!needle || [session.title, session.id, session.excerpt].some(text => text?.toLocaleLowerCase().includes(needle))))
+    && isSessionInReferenceScope(session, projectId, projectPath)
+    && (!needle || [sessionDisplayTitle(session), session.title, session.id, session.excerpt]
+      .some(text => text?.toLocaleLowerCase().includes(needle))))
+    .sort((a, b) => (b.updated_at ?? b.created_at) - (a.updated_at ?? a.created_at))
     .slice(0, 10).map(session => ({
       key: `session:${session.id}`, kind: 'session', sessionId: session.id,
-      label: session.title?.trim() || session.excerpt?.trim() || session.id,
-      detail: pending === session.id ? t('contextLoading') : `${session.id} · ${t('contextSessionHint')}`,
+      label: sessionDisplayTitle(session),
+      detail: pending === session.id ? t('contextLoading') : t('contextSessionHint'),
       icon: <ChatCircleText size={20} weight="duotone" />, select: () => { void pickSession(session) },
     }))
   const fileRetry: MenuItem | null = fileError ? {

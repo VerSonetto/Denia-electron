@@ -31,6 +31,7 @@ import {
   json,
   notImplemented,
   parseImages,
+  parsePromptQuotes,
   queryNumber,
   readJson,
   safeDecode,
@@ -243,6 +244,13 @@ export async function handleSessionsApi(
               }
             : undefined
         const images = parseImages(body.images)
+        let quoted: ReturnType<typeof parsePromptQuotes>
+        try {
+          quoted = parsePromptQuotes(body.quoted)
+        } catch (error) {
+          apiError(res, 400, 'prompt/invalid-quote', errorMessage(error))
+          return
+        }
         const skills = Array.isArray(body.skills)
           ? [...new Set(
               body.skills
@@ -251,9 +259,15 @@ export async function handleSessionsApi(
                 .filter((name) => name !== ''),
             )]
           : []
+        // Another request may have started a turn while readJson was awaiting the body.
+        if (driver.isRunning(sessionId)) {
+          apiError(res, 409, 'session/running', '上一轮还在运行,请先等待或取消')
+          return
+        }
         void driver.startTurn(sessionId, prompt, {
           ...(selection ? { selection } : {}),
           ...(images.length > 0 ? { images } : {}),
+          ...(quoted.length > 0 ? { quoted } : {}),
           ...(skills.length > 0 ? { skills } : {}),
           ...(typeof body.source === 'string' ? { source: body.source } : {}),
         })
@@ -586,6 +600,7 @@ export async function handleSessionsApi(
           ok: true,
           toSeq: outcome.toSeq,
           toMessage: outcome.toMessage,
+          ...(target.quoted?.length ? { quoted: target.quoted } : {}),
           removedEvents: outcome.removedEvents,
           changedFiles,
         })

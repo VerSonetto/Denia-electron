@@ -36,6 +36,13 @@
   padding: 10px 2px;
   border-bottom: 1px solid var(--border-l1);
   color: var(--label-tertiary);
+  transition: border-color 0.12s var(--ease);
+}
+
+/* The search field is borderless; keep the focus cue on the row's underline
+   instead of drawing a hard rectangle around the input itself. */
+.composer-context-search:focus-within {
+  border-bottom-color: var(--border-l2);
 }
 
 .composer-context-search input {
@@ -123,8 +130,7 @@
 }
 
 .composer-context-item:focus-visible,
-.composer-context-small-button:focus-visible,
-.composer-context-search input:focus-visible {
+.composer-context-small-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }

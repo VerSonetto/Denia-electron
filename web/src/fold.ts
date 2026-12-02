@@ -5,6 +5,7 @@ import type {
   StreamChunk,
   TokenUsage,
   TurnEndReason,
+  QuotedContext,
   UserMessageImage,
 } from './types'
 import type { BlockType } from './generated/core'
@@ -27,7 +28,7 @@ export interface UiBlock {
 }
 
 export type TranscriptNode =
-  | { kind: 'user'; text: string; anchor?: number; images?: UserMessageImage[] }
+  | { kind: 'user'; text: string; anchor?: number; images?: UserMessageImage[]; quoted?: QuotedContext[] }
   | {
       kind: 'context-injection'
       text: string
@@ -565,6 +566,7 @@ export function foldEvents(events: SessionEnvelope[], parentSessionId?: string):
             text: event.text,
             anchor: event.seq,
             images: event.images?.length ? event.images : undefined,
+            ...(event.quoted?.length ? { quoted: event.quoted } : {}),
           })
         }
         break
@@ -982,6 +984,7 @@ function applyEnvelopeStep(
           text: event.text,
           anchor: event.seq,
           images: event.images?.length ? event.images : undefined,
+          ...(event.quoted?.length ? { quoted: event.quoted } : {}),
         },
       ]
     case 'system-prompt':

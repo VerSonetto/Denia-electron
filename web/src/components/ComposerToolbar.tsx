@@ -28,6 +28,7 @@ export function ComposerToolbar({
   promptEmpty,
   primaryStops,
   contextProjectPath,
+  contextProjectId,
   filesAvailable,
   activeId,
   sessions,
@@ -62,6 +63,7 @@ export function ComposerToolbar({
   promptEmpty: boolean
   primaryStops: boolean
   contextProjectPath: string | null
+  contextProjectId?: string | null
   filesAvailable: boolean
   activeId: string | null
   sessions: SessionSummary[]
@@ -95,6 +97,7 @@ export function ComposerToolbar({
           panelAnchorRef={panelAnchorRef}
           disabled={inert || optimizing || sending}
           projectPath={contextProjectPath}
+          projectId={contextProjectId}
           filesAvailable={filesAvailable}
           activeId={activeId}
           sessions={sessions}

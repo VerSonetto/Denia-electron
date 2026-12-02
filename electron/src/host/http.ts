@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 
 import type { ApprovalAnswer } from '../agent/gate.ts'
-import type { ImageData } from '../core/wire.ts'
+import type { ImageData, QuotedContext } from '../core/wire.ts'
 import { isRecord } from '../core/util.ts'
 
 export function json(res: ServerResponse, status: number, body: unknown): void {
@@ -163,6 +163,26 @@ export function parseImages(value: unknown): ImageData[] {
     .filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null)
     .filter((entry) => typeof entry.mime === 'string' && typeof entry.data === 'string')
     .map((entry) => ({ mime: entry.mime as string, data: entry.data as string }))
+}
+
+/** Keep limits in sync with the composer. Measure raw UTF-8, including indentation. */
+export function parsePromptQuotes(value: unknown): QuotedContext[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 32) throw new Error('引用必须是数组，且最多包含 32 条')
+  let total = 0
+  return value.map((entry: unknown) => {
+    if (!isRecord(entry)) throw new Error('引用格式无效')
+    const { title, text } = entry
+    if (typeof title !== 'string' || !title.trim() || Buffer.byteLength(title) > 200) {
+      throw new Error('引用标题不能为空或超过 200 字节')
+    }
+    if (typeof text !== 'string' || !text.trim()) throw new Error('引用正文不能为空')
+    const bytes = Buffer.byteLength(text)
+    if (bytes > 64 * 1024) throw new Error('单条引用正文不能超过 64 KiB')
+    total += bytes
+    if (total > 256 * 1024) throw new Error('引用正文合计不能超过 256 KiB')
+    return { title, text }
+  })
 }
 
 export function approvalAnswerOf(body: Record<string, unknown>): ApprovalAnswer | null {

@@ -839,6 +839,12 @@
   background: var(--bg-layer-1);
   color: var(--label-tertiary);
   animation: sidebar-search-in 0.18s var(--ease);
+  transition: border-color 0.12s var(--ease), box-shadow 0.12s var(--ease);
+}
+
+.sidebar-search:focus-within {
+  border-color: var(--accent-tint);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 @keyframes sidebar-search-in {
@@ -865,6 +871,12 @@
 
 .sidebar-search-input::placeholder {
   color: var(--label-caption);
+}
+
+/* The sidebar-wide keyboard ring is too heavy for a borderless field; the
+   wrapper's focus-within ring is the visible focus state here. */
+.sidebar .sidebar-search-input:focus-visible {
+  outline: none;
 }
 
 .sidebar-search-input::-webkit-search-cancel-button {

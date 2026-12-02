@@ -22,6 +22,7 @@ import type {
   Envelope,
   ImageData,
   ModelSelection,
+  QuotedContext,
   RequestHeaderSnapshot,
   SessionEvent,
   SessionHeader,
@@ -100,6 +101,7 @@ const ARGS_STUB_THRESHOLD_CHARS = 8_192
 export interface StartTurnOptions {
   selection?: ModelSelection
   images?: ImageData[]
+  quoted?: QuotedContext[]
   /** Prompt origin, recorded for future trajectory tooling. */
   source?: string
   /** User-invocable skills the composer collected (`/name` tokens). */
@@ -662,6 +664,7 @@ export class SessionDriver {
         injected: injectedTurn,
         ...(injectedTurn && options.channel ? { channel: options.channel } : {}),
         ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
+        ...(options.quoted?.length ? { quoted: options.quoted } : {}),
       })
       // Pin the pre-turn file state to this message so a rewind restores the
       // exact bytes the turn started from. Snapshot failure is logged but does

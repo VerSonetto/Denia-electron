@@ -107,6 +107,12 @@ export class StreamAssembler {
     return out
   }
 
+  /** Attach the provider-native call item (thought signature) for replay. */
+  setToolReplay(key: string, protocol: string, payload: unknown): void {
+    const state = this.toolBlocks.get(key)
+    if (state) state.replay = { protocol, payload }
+  }
+
   /** Set the complete argument string when a protocol only reveals it at the end. */
   setToolArguments(key: string, argumentsText: string): void {
     const state = this.toolBlocks.get(key)
@@ -144,6 +150,7 @@ export class StreamAssembler {
         name: state.name ?? '',
         arguments: state.arguments,
         ...(state.incomplete ? { incomplete: true } : {}),
+        ...(state.replay ? { replay: state.replay } : {}),
       }
     })
   }
