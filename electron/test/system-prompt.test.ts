@@ -43,9 +43,9 @@ function mentionedTools(text: string): string[] {
   return RULE_TOOLS.filter((name) => new RegExp(`\\b${name}\\b`).test(text))
 }
 
-test('the persona stays outside the priority frame and runtime facts stay outside the prefix', () => {
+test('the persona leads the prompt and runtime facts stay outside the prefix', () => {
   const text = prompt()
-  assert.ok(text.startsWith(`${DEFAULT_PERSONA}\n\n【系统指令 — 最高优先级】`))
+  assert.ok(text.startsWith(`${DEFAULT_PERSONA}\n\n## 核心原则`))
   assert.ok(text.includes('## 核心原则')) // also displayed in the transcript
   assert.equal(prompt({ cwd: '/other', sandbox: true, permission: presetState('read-only', 'plan') }), text)
 })
