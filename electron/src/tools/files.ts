@@ -8,6 +8,7 @@ import path from 'node:path'
 
 import type { ToolContext } from './types.ts'
 import type { ToolOutput } from '../core/wire.ts'
+import { adaptReplacement, dominantEol, eolOf, findEditMatches, type Eol } from './edit-match.ts'
 import { readViewKey } from './read-state.ts'
 import {
   expectString,
@@ -189,17 +190,6 @@ function parseEditSpecs(args: Record<string, unknown>): EditSpec[] {
   return [{ old_string: oldString, new_string: newString, replace_all: args.replace_all === true }]
 }
 
-function countOccurrences(haystack: string, needle: string): number {
-  if (needle.length === 0) return 0
-  let count = 0
-  let index = haystack.indexOf(needle)
-  while (index >= 0) {
-    count += 1
-    index = haystack.indexOf(needle, index + needle.length)
-  }
-  return count
-}
-
 function lineOfIndex(text: string, index: number): number {
   let line = 1
   for (let cursor = 0; cursor < index; cursor += 1) {
@@ -211,14 +201,14 @@ function lineOfIndex(text: string, index: number): number {
 export const EditTool = {
   schema: schema(
     'edit',
-    '对项目内一个 UTF-8 文件做精确字符串替换。改一处用 old_string+new_string(可选 replace_all);多处只给 edits 数组。old_string 须逐字符一致,默认唯一。原子应用,任一失败则整次不写入。不要用 bash sed/awk 改文件。',
+    '对项目内一个 UTF-8 文件做精确字符串替换。改一处用 old_string+new_string(可选 replace_all);多处只给 edits 数组。除换行风格(CRLF/LF)与文件头 BOM 外,old_string 须逐字符一致,默认唯一。替换文本沿用原位置的换行风格。原子应用,任一失败则整次不写入。不要用 bash sed/awk 改文件。',
     {
       type: 'object',
       required: ['path'],
       additionalProperties: false,
       properties: {
         path: { type: 'string', description: '相对路径锚定项目主目录。' },
-        old_string: { type: 'string', minLength: 1, description: '要被替换的原文,必须与文件内容逐字符一致。' },
+        old_string: { type: 'string', minLength: 1, description: '要被替换的原文,除外换行风格与文件头 BOM 外须与文件内容逐字符一致。' },
         new_string: { type: 'string', description: '替换后的文本;删除内容时给空串。' },
         replace_all: { type: 'boolean', description: '替换全部出现,默认要求唯一。' },
         edits: {
@@ -228,7 +218,7 @@ export const EditTool = {
           items: {
             type: 'object',
             properties: {
-              old_string: { type: 'string', minLength: 1, description: '要被替换的原文,必须与文件内容逐字符一致。' },
+              old_string: { type: 'string', minLength: 1, description: '要被替换的原文,除外换行风格与文件头 BOM 外须与文件内容逐字符一致。' },
               new_string: { type: 'string', description: '替换后的文本;删除内容时给空串。' },
               replace_all: { type: 'boolean' },
             },
@@ -269,25 +259,39 @@ export const EditTool = {
     let firstLine: number | null = null
     for (const spec of specs) {
       if (spec.old_string.length === 0) return toolError('old_string 不能为空')
-      const occurrences = countOccurrences(working, spec.old_string)
-      if (occurrences === 0) {
+      const matches = findEditMatches(working, spec.old_string, spec.replace_all === true)
+      if (matches.length === 0) {
         return toolError(
-          `在 ${raw} 中找不到 old_string 的精确匹配`,
+          `在 ${raw} 中找不到 old_string 的匹配(已忽略换行风格与 BOM 差异)`,
           '先用 read_file 确认原文(空白与换行都要一致),或缩小 old_string 的范围',
         )
       }
-      if (occurrences > 1 && spec.replace_all !== true) {
+      if (matches.length > 1 && spec.replace_all !== true) {
         return toolError(
-          `old_string 在 ${raw} 中出现了 ${occurrences} 次`,
+          `old_string 在 ${raw} 中出现了 ${matches.length} 次`,
           '补充上下文使匹配唯一,或设置 replace_all=true 替换全部',
         )
       }
-      const index = working.indexOf(spec.old_string)
-      if (firstLine === null && index >= 0) firstLine = lineOfIndex(working, index)
-      working =
-        spec.replace_all === true
-          ? working.split(spec.old_string).join(spec.new_string)
-          : working.slice(0, index) + spec.new_string + working.slice(index + spec.old_string.length)
+      const first = matches[0]!
+      if (firstLine === null) firstLine = lineOfIndex(working, first.start)
+      // Replace from the end so earlier offsets stay valid. Each replacement
+      // follows the line-ending style of the region it replaces; the whole
+      // file is scanned for a fallback only when a single-line region gains
+      // lines, so the common one-line edit does no extra work.
+      const adaptsLines = spec.new_string.includes('\r') || spec.new_string.includes('\n')
+      let fallback: Eol | undefined
+      for (let index = matches.length - 1; index >= 0; index -= 1) {
+        const match = matches[index]!
+        const matched = working.slice(match.start, match.end)
+        const replacement = adaptsLines
+          ? adaptReplacement(
+              spec.new_string,
+              matched,
+              eolOf(matched) ?? (fallback ??= dominantEol(working)),
+            )
+          : spec.new_string
+        working = working.slice(0, match.start) + replacement + working.slice(match.end)
+      }
     }
     const backupError = backupBeforeWrite(file, ctx)
     if (backupError) return backupError
