@@ -183,6 +183,7 @@ Vite 地址，前端热更新直接生效。`DENIA_VITE_PORT` 可换 Vite 端口
 提供商解析顺序：`<home>/config.json`（本地覆盖，测试/联调用）→
 `<home>/settings.yaml` 的 `llm-openai.providers` → 环境变量/内置默认。密钥按
 `apiKeyEnv` 先查进程环境、再查 `<home>/.credentials.yaml` 的 `refs`。
+这三个文件由宿主监听：外部编辑后模型目录与下一轮对话立即使用新配置，无需重启进程。
 
 本地覆盖文件示例（不存在时不需要创建）：
 

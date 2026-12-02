@@ -36,6 +36,7 @@ import {
   loadConfig,
   resolveDefault,
   resolveHome,
+  type AppConfig,
 } from '../config.ts'
 import { ExecPolicy } from '../core/exec-policy.ts'
 import { streamFor } from '../llm/index.ts'
@@ -60,6 +61,7 @@ import type { ProjectRecord } from '../project/store.ts'
 import { ProfileStore } from '../subagents/profiles.ts'
 import { SubagentRuntime, subagentCapabilityNames } from '../subagents/runtime.ts'
 import { GlobalEventHub } from './events.ts'
+import { watchConfigDocuments, type ConfigWatcher } from './config-watch.ts'
 import { TerminalManager } from '../terminal/manager.ts'
 import { subagentPolicyConcurrency } from './helpers.ts'
 import {
@@ -172,6 +174,18 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
   })
 
   let config = loadConfig(home)
+  // Fingerprint the effective config so watcher events that do not change what
+  // is actually used (e.g. settings.yaml edited while config.json still wins)
+  // do not churn the UI.
+  let configFingerprint = JSON.stringify(config)
+  const applyConfig = (next: AppConfig): boolean => {
+    const fingerprint = JSON.stringify(next)
+    if (fingerprint === configFingerprint) return false
+    config = next
+    configFingerprint = fingerprint
+    return true
+  }
+  let configWatch: ConfigWatcher | undefined
   const store = new SessionStore(home)
   const usage = new UsageIndex(store.sessionsDir)
   const fileHistory = new FileHistoryStore(home)
@@ -330,6 +344,14 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
 
   const runningSessionIds = (): string[] => driver.runningIds()
   hub = new GlobalEventHub(runningSessionIds)
+
+  // Local config documents are hot-reloaded: an external edit to config.json,
+  // settings.yaml or .credentials.yaml updates the model catalog and the next
+  // turn without restarting the host. The settings API already reloads config
+  // itself; the fingerprint keeps its own broadcasts from being duplicated.
+  configWatch = watchConfigDocuments(home, () => {
+    if (applyConfig(loadConfig(home))) broadcast({ type: 'settings-updated' })
+  })
 
   // —— MCP + subagents ——
   const mcp = new McpManager(registry.names())
@@ -652,7 +674,10 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     if (await handleSettingsApi({
       home,
       config: () => config,
-      setConfig: (next) => { config = next },
+      setConfig: (next) => {
+        applyConfig(next)
+        configWatch?.markHandled()
+      },
       mcp,
       subagents,
       describedToolNames,
@@ -815,6 +840,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     projects,
     terminals,
     async close() {
+      configWatch?.dispose()
       relayService.dispose()
       quickTunnel.dispose()
       await stopRemoteListener()
