@@ -1,7 +1,7 @@
 {
   "name": "denia",
   "private": true,
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Denia desktop host: TypeScript agent runtime with the shared web console",
   "author": "Denia",
   "type": "module",
@@ -38,10 +38,13 @@
     "files": [
       "dist/**/*",
       "builtin-skills/**/*",
-      "package.json"
+      "package.json",
+      "node_modules/@napi-rs/canvas/**/*",
+      "node_modules/@napi-rs/canvas-*/**/*"
     ],
     "asarUnpack": [
-      "node_modules/@lydell/node-pty*/**/*"
+      "node_modules/@lydell/node-pty*/**/*",
+      "node_modules/@napi-rs/canvas*/**/*"
     ],
     "extraResources": [
       {
@@ -87,6 +90,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",
+    "@napi-rs/canvas": "^1.2.1",
     "@lydell/node-pty": "^1.1.0",
     "@zhizhuodemao/patchright": "^1.61.1-mcp.2",
     "openai": "^7.53.0",

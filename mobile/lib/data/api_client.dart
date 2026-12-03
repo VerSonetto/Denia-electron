@@ -332,11 +332,20 @@ class DeniaApi {
   /// the result arrives as a `compaction-summary` (or `compaction-failed`)
   /// event on the follow stream. So a null return means "accepted", not
   /// "finished" — the transcript is what reports the outcome.
-  Future<String?> compactSession(String sessionId) async {
+  Future<String?> compactSession(
+    String sessionId, {
+    String? mode,
+    String? instructions,
+  }) async {
     try {
       await _json(
         'POST',
         '/api/sessions/${Uri.encodeComponent(sessionId)}/compact',
+        body: {
+          if (mode != null && mode.trim().isNotEmpty) 'mode': mode.trim(),
+          if (instructions != null && instructions.trim().isNotEmpty)
+            'instructions': instructions.trim(),
+        },
       );
       return null;
     } on ApiException catch (error) {

@@ -57,7 +57,8 @@ HTTP/SSE 与宿主通信，因此宿主在进程内起一个本地 HTTP 服务�
 - **项目指令**：`AGENTS.md` 每个所选项目目录根各读一个（外加全局 `~/AGENTS.md`），
   子代理仅项目级；按正文变化幂等注入；`/api/global-rules` 读写
 - **标题 / 上下文**：首轮后后台生成 `session-title`；`/context-breakdown`
-  近似 token 拆分与压力；手动压缩按整轮摘要并落 `compaction-summary`
+  近似 token 拆分与压力；手动/自动压缩按方法链归档或摘要并落
+  `compaction-summary`
 - **终端**：右侧面板交互式 PTY（Windows ConPTY / Unix pty）；`/api/terminals`
   管生命周期、WebSocket 双向传字节；回滚缓冲、重连 replay、尺寸同步、
   退出码、32 个上限，服务端代答 shell 的光标位置查询
@@ -105,7 +106,41 @@ agent 内核是 Denia 自己的 turn/step 循环，不依赖外部 agent 框架�
 
 - **同一模型的步骤编排**：不额外调用规划器或评审模型。固定提示保留决策、验证与权限约束，只为当前工具集提供路由指引；简单问题可直接回答。Responses 与 Anthropic 分别按原生项续接加密或签名的推理块；Gemini 把签名挂在对应的推理块或工具调用块上回放；Completions 的明文推理回放仍由提供商开关控制。
 - **每步工具证据**：普通读取、搜索和命令输出在该步结算时分配共享预览预算，短结果照录，命令保留首尾；超额正文落为本会话产物，可用 `read_tool_output` 定点分页。用户决策、显式分页、报错及未完成诊断不参与额外缩减。没有分页权限或存储失败时退回原单工具上限；这是字符软预算，不是整个请求的 token 上限。
-- **长会话**：摘要只读取模型可见的历史，最近两轮保留；同一摘要窗口不重复请求。旧工具结果清理后仍可看到已有的退出码、后台状态和产物 ID。
+- **长会话**：压缩只读取模型可见的历史，最近两轮始终保留；在 `console.compaction.keepRecentTokens` 预算内尽量多保留原文；同一摘要窗口不重复请求。旧工具结果清理后仍可看到已有的退出码、后台状态和产物 ID。
+
+### 上下文压缩
+
+手动 `/compact` 按 `console.compaction.methodOrder` 选择方法，默认顺序
+`remote → snapcompact → handoff → shake → soft`；裸命令只运行适合摘要/归档的
+`remote → snapcompact → soft`，并以 `soft` 兜底。显式模式（`/compact soft`
+等）只运行指定方法，失败不会偷偷改走别的路径。
+
+- **模型能力**：`inputModalities` 可写在模型或提供商上。没有声明图片能力的模型
+  不会被要求读取归档图片；视觉能力未知时也不会默认启用图片归档。
+- **snapcompact**：旧历史在本地序列化、排版并渲染成 PNG 页，正文两端保留文字，
+  中间放图片；不调用模型。工具结果默认裁剪到头尾，工具参数有独立上限。归档
+  写入 `sessions/<id>/compaction-<id>.json`，日志事件只保存 `payload_id`。切换
+  到文本模型时改读有界的文字视图，不会把图片发给不支持图片的端点。
+- **soft / handoff**：`soft` 是独立的九节结构化摘要；`handoff` 复用当前请求的
+  冻结前缀和工具面，在安全边界提交交接文档。两者都拒绝空摘要、工具调用和
+  未完成输出。
+- **remote**：配置 `compaction.remoteEndpoint` 后把转录文本发给远程摘要端点；
+  同源端点复用当前提供商密钥，跨域端点只使用 `compaction.remoteApiKeyEnv`
+  声明的凭据，避免把聊天密钥发给陌生域名。
+- **失败与溢出**：提供商报上下文溢出时会压缩一次并重试该轮；图片/媒体超限
+  和限流不会被误判为 token 溢出。压缩失败保留原始历史，不写入半份摘要。
+
+```yaml
+console:
+  compaction:
+    methodOrder: [remote, snapcompact, handoff, soft]
+    keepRecentTokens: 20000
+    # 可选：远程摘要端点；同源复用当前密钥，跨域需单独声明凭据引用。
+    # remoteEndpoint: http://127.0.0.1:8788/summarize
+    # remoteApiKeyEnv: DENIA_COMPACTION_KEY
+```
+
+
 
 在 `electron/` 下运行 `node --test test/step-evidence.test.ts test/summary-evidence.test.ts test/adapters.test.ts test/system-prompt.test.ts` 可用本机模拟网关复查输入规模、证据分页与协议续接。估算 token 不是供应商账单，模拟响应也不是任务正确率；测真实质量应固定模型、推理档位与任务，先比较验收通过率，再比较重复步骤、延迟和实际用量。
 
@@ -264,7 +299,8 @@ src/
   agent/history.ts        会话事件 → 模型消息（基线通道折叠、压缩区间）
   agent/system-prompt.ts  基础提示 + 子代理角色/约束 + 额外段
   agent/session-title.ts  标题生成
-  agent/compact.ts        手动压缩摘要
+  agent/compact.ts        压缩方法链（soft / handoff / snapcompact / remote）
+  agent/compaction/       切点、归档布局、序列化与方法配置
   mcp/                    协议、三种传输、客户端、进程池、设置
   subagents/              定义仓库、派遣解析、后台运行时
   skills/                 分层发现、解析、管理、内置技能

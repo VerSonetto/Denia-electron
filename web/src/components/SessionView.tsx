@@ -4,7 +4,7 @@ import { clearCompacting, compactingAtOf } from '../appStore'
 import { applyEnvelopes, foldEvents } from '../fold'
 import type { TranscriptNode } from '../fold'
 import { t } from '../i18n'
-import { attach, type SessionPageMeta } from '../sessionStreams'
+import { attach, type SessionLinkState, type SessionPageMeta } from '../sessionStreams'
 import { emptyTotals } from '../stats'
 import type { SessionEnvelope, TodoItem, UserMessagePreview } from '../types'
 import type { TrajectoryQuote } from '../trajectory'
@@ -86,6 +86,7 @@ export function SessionView({
   onQuote,
   onLoopContinue,
   onGoalTouch,
+  onLinkChange,
 }: {
   id: string
   /** 内容视图:对话 transcript 或轨迹台账(共用同一事件流订阅)。 */
@@ -116,6 +117,8 @@ export function SessionView({
   onLoopContinue?: () => void
   /** 目标状态可能变化(goal 事件 / 轮次闭合 / 快照重建):父级刷新 GoalBar。 */
   onGoalTouch?: () => void
+  /** 会话流链路健康(重连中/已恢复):父级在会话头部提示。 */
+  onLinkChange?: (state: SessionLinkState) => void
   /**
    * 压缩进行中:传发起时刻(epoch ms)则在对话流尾部挂占位行,传 null 移除。
    * 由父级驱动 —— 压缩请求在父级发出,这里只负责把状态画出来。
@@ -164,6 +167,8 @@ export function SessionView({
   runtimeEventsRef.current = onRuntimeEvents
   const goalTouchRef = useRef(onGoalTouch)
   goalTouchRef.current = onGoalTouch
+  const linkChangeRef = useRef(onLinkChange)
+  linkChangeRef.current = onLinkChange
   const pendingCountRef = useRef(pendingMessages.length)
   pendingCountRef.current = pendingMessages.length
 
@@ -325,6 +330,7 @@ export function SessionView({
         }
         scheduleFlush()
       },
+      onLinkChange: (state) => linkChangeRef.current?.(state),
       onNotFound: () => {
         onNotFound?.()
       },

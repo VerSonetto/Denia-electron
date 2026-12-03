@@ -516,7 +516,42 @@ export class SessionStore {
     this.cache.delete(id)
     this.append(id, { type: 'session-rewound' })
     session.writer.flush()
+    this.pruneCompactionPayloads(id)
     return { toSeq, toMessage: target.text, removedEvents }
+  }
+
+  /**
+   * Remove compaction payload files no surviving event references. A rewind
+   * can cut off the `compaction-summary` event that owned an archive; leaving
+   * the PNG frames behind would grow the session directory forever.
+   */
+  pruneCompactionPayloads(id: string): number {
+    const session = this.live.get(id) ?? this.load(id)
+    if (!session) return 0
+    const referenced = new Set<string>()
+    for (const event of session.events) {
+      if (event.type === 'compaction-summary' && event.payload_id) referenced.add(event.payload_id)
+    }
+    const dir = this.sessionDir(id)
+    let removed = 0
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return 0
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const match = /^compaction-(cmp_[a-f0-9]{16,64})\.json$/.exec(entry.name)
+      if (!match || referenced.has(match[1]!)) continue
+      try {
+        fs.rmSync(path.join(dir, entry.name), { force: true })
+        removed += 1
+      } catch {
+        /* a locked payload is retried on the next rewind/sweep */
+      }
+    }
+    return removed
   }
 
   /**

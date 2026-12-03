@@ -62,7 +62,9 @@ export async function handleLlmApi(
           ...(model.contextWindow ?? provider.defaultContextWindow
             ? { contextWindow: model.contextWindow ?? provider.defaultContextWindow }
             : {}),
-          ...(model.inputModalities ? { inputModalities: model.inputModalities } : {}),
+          ...(model.inputModalities ?? provider.inputModalities
+            ? { inputModalities: model.inputModalities ?? provider.inputModalities }
+            : {}),
           ...(model.thinkingSupported ? { thinkingSupported: model.thinkingSupported } : {}),
           ...(model.reasoningEfforts?.some((effort) => effort !== 'off')
             ? {

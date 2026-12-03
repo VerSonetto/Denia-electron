@@ -4,6 +4,8 @@
 // once; baseline rows are never counted again inside `messages`.
 
 import type { ChatMessage, ChatRole, ToolSchema } from '../core/wire.ts'
+import type { ImageFamily } from '../llm/capabilities.ts'
+import { estimateImageTokens } from '../llm/capabilities.ts'
 import { BASELINE_CHANNELS } from './history.ts'
 import type { SurfaceItem } from './history.ts'
 
@@ -110,14 +112,35 @@ function reasoningReplayText(payload: unknown): string {
   return safeJson(payload)
 }
 
+export interface MessageCostOptions {
+  /** Reader family for image token pricing; unknown uses a conservative default. */
+  imageFamily?: ImageFamily
+}
+
 /**
  * One model-visible message: role frame, text, images, reasoning and tool
  * calls; tool results carry only their body.
+ *
+ * Images are priced by the reader's family, never by base64 length: a dense
+ * screenshot is not billed as its encoded byte count, and an archive frame is
+ * not free just because its PNG compresses well.
  */
-export function estimateMessageTokens(message: ChatMessage): number {
-  let tokens = ROLE_OVERHEAD + estimateTextTokens(message.content)
-  for (const image of message.images ?? []) {
-    tokens += BLOCK_OVERHEAD + estimateTextTokens(image.mime) + estimateTextTokens(image.data)
+export function estimateMessageTokens(
+  message: ChatMessage,
+  options: MessageCostOptions = {},
+): number {
+  let tokens = ROLE_OVERHEAD
+  if (message.parts && message.parts.length > 0) {
+    for (const part of message.parts) {
+      tokens += BLOCK_OVERHEAD
+      if (part.type === 'text') tokens += estimateTextTokens(part.text)
+      else tokens += estimateImageTokens(part.image, options.imageFamily)
+    }
+  } else {
+    tokens += estimateTextTokens(message.content)
+    for (const image of message.images ?? []) {
+      tokens += BLOCK_OVERHEAD + estimateImageTokens(image, options.imageFamily)
+    }
   }
   if (message.role === 'tool') return tokens
   if (message.reasoningContent !== undefined) {
@@ -138,9 +161,18 @@ export function estimateMessageTokens(message: ChatMessage): number {
 
 /** The same content pieces as {@link estimateMessageTokens}, counted in characters. */
 export function estimateMessageChars(message: ChatMessage): number {
-  let chars = textChars(message.content)
-  for (const image of message.images ?? []) {
-    chars += textChars(image.mime) + textChars(image.data)
+  let chars: number
+  if (message.parts && message.parts.length > 0) {
+    chars = message.parts.reduce(
+      (sum, part) =>
+        sum + (part.type === 'text' ? textChars(part.text) : textChars(part.image.mime) + textChars(part.image.data)),
+      0,
+    )
+  } else {
+    chars = textChars(message.content)
+    for (const image of message.images ?? []) {
+      chars += textChars(image.mime) + textChars(image.data)
+    }
   }
   if (message.role === 'tool') return chars
   if (message.reasoningContent !== undefined) chars += textChars(message.reasoningContent)
@@ -206,6 +238,8 @@ export function buildContextUsageSnapshot(input: {
   surface: readonly SurfaceItem[]
   /** Full prompt copy the next request will append because the prefix is frozen. */
   pendingSystemUpdate?: string
+  /** Reader family for image token pricing. */
+  imageFamily?: ImageFamily
 }): ContextUsageSnapshot {
   const parts = new Map<ContextUsagePartKey, ContextUsageMetric>()
   for (const key of PART_KEYS) parts.set(key, { chars: 0, tokens: 0 })
@@ -232,7 +266,9 @@ export function buildContextUsageSnapshot(input: {
   for (const item of input.surface) {
     const key = contextUsagePartOf(item)
     const chars = estimateMessageChars(item.message)
-    const tokens = estimateMessageTokens(item.message)
+    const tokens = estimateMessageTokens(item.message, {
+      ...(input.imageFamily ? { imageFamily: input.imageFamily } : {}),
+    })
     add(key, chars, tokens)
     if (key !== 'messages') continue
     const role = roles.get(item.message.role) ?? {

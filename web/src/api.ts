@@ -1222,14 +1222,31 @@ export interface ManualCompactResponse {
   id?: string
 }
 
+export interface CompactOptions {
+  /** 固定方法;省略时按 console.compaction.methodOrder 选择。 */
+  mode?: 'soft' | 'remote' | 'snapcompact' | 'handoff'
+  /** 给摘要的额外关注点。 */
+  instructions?: string
+}
+
 /**
  * 手动压缩:**202 接单即返回**,不等待摘要调用完成。
  *
  * 压缩与发轮次同构 —— 后端 spawn 成后台任务,刷新页面不再打断它(早先
  * 这里是长 await,连接一断任务就被 drop,压缩真的会中止)。
  */
-export function compactSession(id: string): Promise<ManualCompactResponse> {
-  return http(`/api/sessions/${encodeURIComponent(id)}/compact`, { method: 'POST' }, 30_000)
+export function compactSession(
+  id: string,
+  options?: CompactOptions,
+): Promise<ManualCompactResponse> {
+  return http(
+    `/api/sessions/${encodeURIComponent(id)}/compact`,
+    {
+      method: 'POST',
+      ...(options ? { body: JSON.stringify(options) } : {}),
+    },
+    30_000,
+  )
 }
 
 export interface SystemPromptView {

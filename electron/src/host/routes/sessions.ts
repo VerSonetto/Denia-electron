@@ -2,7 +2,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { compactSession } from '../../agent/compact.ts'
 import { summarizeContextUsage } from '../../agent/context-usage.ts'
-import { deriveSurface } from '../../agent/history.ts'
 import type { SessionDriver } from '../../agent/loop.ts'
 import type { CompletionLifecycle } from '../../agent/lifecycle.ts'
 import { presetSettings } from '../../agent/presets.ts'
@@ -479,12 +478,31 @@ export async function handleSessionsApi(
           apiError(res, 409, 'session/running', '会话正在运行，压缩不可用')
           return
         }
+        const body = await readJson(req)
+        const rawMode = typeof body.mode === 'string' ? body.mode.trim() : ''
+        const mode =
+          rawMode === 'soft' ||
+          rawMode === 'remote' ||
+          rawMode === 'snapcompact' ||
+          rawMode === 'handoff'
+            ? rawMode
+            : undefined
+        if (rawMode !== '' && mode === undefined) {
+          apiError(res, 400, 'session/compact-mode', `未知压缩模式: ${rawMode}`)
+          return
+        }
+        const instructions =
+          typeof body.instructions === 'string' && body.instructions.trim()
+            ? body.instructions.trim()
+            : undefined
         json(res, 202, { accepted: true, id: sessionId })
         driver.cancelCacheWarm(sessionId)
         void compactSession({
           store,
           config: config(),
           sessionId,
+          ...(mode ? { mode } : {}),
+          ...(instructions ? { instructions } : {}),
           onFailed: (message) =>
             broadcast({ type: 'compaction-failed', id: sessionId, message }),
           onUpdated: () => broadcast({ type: 'sessions-updated' }),
@@ -493,7 +511,8 @@ export async function handleSessionsApi(
       }
       if (rest === '/context-breakdown' && method === 'GET') {
         const events = store.read(sessionId)?.events ?? []
-        const surface = deriveSurface(events)
+        const selection = driver.selectionOf(sessionId)
+        const surface = driver.surfaceForSession(sessionId, events, selection)
         let lastWindow: number | undefined
         for (let index = events.length - 1; index >= 0; index -= 1) {
           const event = events[index]!
@@ -511,7 +530,13 @@ export async function handleSessionsApi(
           const resolved = selection && provider ? contextWindowOf(provider, selection.model) : undefined
           if (resolved !== undefined) lastWindow = resolved
         }
-        const pressure = estimatePressure(events, surface, lastWindow)
+        const pressure = estimatePressure(
+          events,
+          surface,
+          lastWindow,
+          undefined,
+          driver.imageFamilyFor(selection),
+        )
         const usage = {
           uncachedInputTokens: 0,
           outputTokens: 0,

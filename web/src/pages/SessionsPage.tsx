@@ -26,7 +26,7 @@ import { flushSync } from 'react-dom'
 
 import { addSessionLocal, ensureSession, getActiveProject, markStarted, notify, refreshList, markCompacting, setActiveId, setRunningStatus, useCatalogTick, useCompactingFor, useRunningFor, useProjects, useSessions } from '../appStore';
 import { t } from '../i18n';
-import { ensureFollowing, invalidateSession } from '../sessionStreams';
+import { ensureFollowing, invalidateSession, type SessionLinkState } from '../sessionStreams';
 import { subscribeServerEvents } from '../serverEvents';
 import { subagentModelLabel, subagentSnapshotFacts, subagentSnapshotText } from '../sessionDisplay';
 import type { TranscriptNode } from '../fold';
@@ -141,6 +141,14 @@ export default function SessionsPage({
   // 避免闭包捕获渲染时的旧值。
   const runningRef = useRef(running)
   runningRef.current = running
+  /**
+   * 当前会话事件流的链路状态(重连中 / 快照已恢复)。
+   * 带会话 id:切会话后、新 SessionView 挂载前,旧的"已恢复"不能落到新页头。
+   */
+  const [linkState, setLinkState] = useState<{ id: string; state: SessionLinkState } | null>(null)
+  const handleLinkChange = useCallback((state: SessionLinkState) => {
+    if (activeId) setLinkState({ id: activeId, state })
+  }, [activeId])
 
   const heroGreeting = useHeroGreeting()
   const [prompt, setPrompt] = useState('')
@@ -777,11 +785,14 @@ export default function SessionsPage({
    * 到达;无可压缩/失败 → `compaction-failed` 广播;页面刷新 → 标记从
    * sessionStorage 恢复,再由 running 快照判定是否已结束。
    */
-  const runCompact = async (id: string): Promise<void> => {
+  const runCompact = async (
+    id: string,
+    options?: { mode?: 'soft' | 'remote' | 'snapcompact' | 'handoff'; instructions?: string },
+  ): Promise<void> => {
     if (compactingRef.current) return
     compactingRef.current = true
     try {
-      await api.compactSession(id)
+      await api.compactSession(id, options)
       markCompacting(id, Date.now())
     } catch (error) {
       notify('err', error instanceof Error ? error.message : t('contextCompactFailed'))
@@ -880,11 +891,23 @@ export default function SessionsPage({
         }
         body = rest
       } else if (command?.kind === 'compact') {
-        if ((command.rest ?? '').trim()) throw new Error(t('slashCompactNoArgs'))
-        await runCompact(id)
+        const rest = (command.rest ?? '').trim()
+        const [first, ...tail] = rest.split(/\s+/u).filter(Boolean)
+        const mode =
+          first === 'soft' || first === 'remote' || first === 'snapcompact' || first === 'handoff'
+            ? first
+            : undefined
+        const instructions = (mode ? tail.join(' ') : rest).trim()
+        if (mode === 'snapcompact' && instructions) {
+          throw new Error(t('slashCompactSnapcompactFocus'))
+        }
+        await runCompact(id, {
+          ...(mode ? { mode } : {}),
+          ...(instructions ? { instructions } : {}),
+        })
         if (options?.clearInput !== false) clearComposerState()
         ok = true
-        return true // 裸 /compact:直接压缩,不发消息
+        return true // /compact:直接压缩,不发消息
       } else if (command?.kind === 'goal') {
         // /goal [<objective>|edit <objective>|pause|resume|clear]
         // 命令原文随请求落 command-run 事件:回显按真实 seq 排进对话流。
@@ -1293,6 +1316,7 @@ export default function SessionsPage({
           runtimeCounts={runtimeCounts}
           runtimeCollapsed={runtimeCollapsed}
           onExpandRuntime={() => setRuntimeCollapsed(false)}
+          link={linkState?.id === activeId ? linkState.state : null}
           exportOpen={exportOpen}
           exportBusy={exportBusy}
           setExportOpen={setExportOpen}
@@ -1354,6 +1378,7 @@ export default function SessionsPage({
                   onFork={handleForkClick}
                   onQuote={canQuote ? handleQuote : undefined}
                   onLoopContinue={handleLoopContinue}
+                  onLinkChange={handleLinkChange}
                 />
               </ErrorBoundary>
             ) : (

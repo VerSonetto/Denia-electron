@@ -35,7 +35,9 @@ import type {
 } from '../core/wire.ts'
 import { errorMessage, truncateChars } from '../core/util.ts'
 import { streamFor } from '../llm/index.ts'
+import { resolveModelCapabilities, type ImageFamily } from '../llm/capabilities.ts'
 import { lastSelectionOf, type SessionStore } from '../session/store.ts'
+import { loadCompactionPayload } from '../session/compaction-payload.ts'
 import type { ToolRegistry } from '../tools/index.ts'
 import type { ToolContext, FileHistoryBackend } from '../tools/types.ts'
 import { toolError } from '../tools/types.ts'
@@ -79,6 +81,16 @@ import {
   TODO_NUDGE_CHANNEL,
 } from './nudges.ts'
 import { loadConsoleCacheSettings } from './console-settings.ts'
+import { isContextOverflowError } from './stream-errors.ts'
+import {
+  DEFAULT_LLM_RETRY_BASE_MS,
+  DEFAULT_LLM_RETRY_MAX_MS,
+  DEFAULT_MAX_LLM_RETRIES,
+  isRetryableLlmError,
+  retryDelayMs,
+  retryFailureOf,
+  sleepWithAbort,
+} from './retry.ts'
 import { clearedEvidence, planMicrocompact, type MicrocompactSettings } from './microcompact.ts'
 import {
   buildRequestHeader,
@@ -183,6 +195,12 @@ export interface DriverSettings {
   todoNudgeAfterSteps: number
   /** Bounded resumes after a `max-tokens` finish. */
   maxTokenContinues: number
+  /** Additional model-request attempts after a transient failure. */
+  maxLlmRetries: number
+  /** Exponential backoff base for model-request retries. */
+  llmRetryBaseMs: number
+  /** Backoff ceiling when the provider sends no Retry-After hint. */
+  llmRetryMaxMs: number
 }
 
 /** Optional permission plumbing; the loop still runs without any of it. */
@@ -332,6 +350,9 @@ export class SessionDriver {
       silentNudgeMs: Math.max(0, settings?.silentNudgeMs ?? DEFAULT_SILENT_NUDGE_MS),
       todoNudgeAfterSteps: Math.max(1, settings?.todoNudgeAfterSteps ?? DEFAULT_TODO_NUDGE_AFTER_STEPS),
       maxTokenContinues: Math.max(0, settings?.maxTokenContinues ?? DEFAULT_MAX_TOKEN_CONTINUES),
+      maxLlmRetries: Math.max(0, settings?.maxLlmRetries ?? DEFAULT_MAX_LLM_RETRIES),
+      llmRetryBaseMs: Math.max(0, settings?.llmRetryBaseMs ?? DEFAULT_LLM_RETRY_BASE_MS),
+      llmRetryMaxMs: Math.max(0, settings?.llmRetryMaxMs ?? DEFAULT_LLM_RETRY_MAX_MS),
     }
   }
 
@@ -418,6 +439,38 @@ export class SessionDriver {
   }
 
   /**
+   * Model-visible surface with compaction payloads resolved. `archiveImages`
+   * stays off for an unknown reader: a text-only endpoint must never receive
+   * a frame it cannot read. Summarizer input can ask for the recovered archive
+   * text instead.
+   */
+  surfaceForSession(
+    sessionId: string,
+    events: readonly Envelope[],
+    selection?: ModelSelection | null,
+    options: { forSummary?: boolean } = {},
+  ): SurfaceItem[] {
+    const provider = selection ? findProvider(this.getConfig(), selection.provider) : undefined
+    const capabilities = provider && selection
+      ? resolveModelCapabilities(provider, selection.model)
+      : undefined
+    return deriveSurface(events, {
+      loadCompactionPayload: (payloadId) => loadCompactionPayload(this.store, sessionId, payloadId),
+      archiveImages: capabilities?.vision === 'yes',
+      ...(options.forSummary ? { archiveTextForSummary: true } : {}),
+      ...(selection ? { model: selection } : {}),
+    })
+  }
+
+  /** Reader family for image token pricing; undefined when the route is unknown. */
+  imageFamilyFor(selection: ModelSelection | null | undefined): ImageFamily | undefined {
+    if (!selection) return undefined
+    const provider = findProvider(this.getConfig(), selection.provider)
+    if (!provider) return undefined
+    return resolveModelCapabilities(provider, selection.model).imageFamily
+  }
+
+  /**
    * Current prompt composition for the context panel: the same inputs the
    * next request will use (frozen system prefix, effective tool schemas and
    * the model-visible surface), split by source. Pure estimate — the total
@@ -441,7 +494,7 @@ export class SessionDriver {
         role = null
       }
       const events = this.modelEventsFor(sessionId, session.events, role)
-      const surface = deriveSurface(events)
+      const surface = this.surfaceForSession(sessionId, events, selection)
       const permission = this.permissionStateOf(sessionId)
       const schemas = this.schemasFor(permission, sessionId, session.header)
       const framed = buildSystemPrompt({
@@ -459,11 +512,13 @@ export class SessionDriver {
       // The wire keeps the frozen prefix; prompt changes travel as an injected
       // update row and are counted with the baseline context.
       const frozen = frozenSystem(framed, session.events, surface)
+      const imageFamily = this.imageFamilyFor(selection)
       return buildContextUsageSnapshot({
         system: frozen.system,
         tools: schemas,
         surface,
         ...(frozen.update !== null ? { pendingSystemUpdate: frozen.update } : {}),
+        ...(imageFamily ? { imageFamily } : {}),
       })
     } catch {
       return null
@@ -494,7 +549,11 @@ export class SessionDriver {
     if (!session) throw new Error('session not found')
     const { provider, selection } = this.resolveSelection(this.getConfig(), input.selection)
     const messages = [
-      ...deriveHistory(session.events),
+      ...deriveHistory(session.events, {
+        loadCompactionPayload: (payloadId) =>
+          loadCompactionPayload(this.store, input.sessionId, payloadId),
+        archiveImages: false,
+      }),
       { role: 'user' as const, content: input.prompt },
     ]
     const system = buildSystemPrompt({
@@ -728,6 +787,10 @@ export class SessionDriver {
     // One summary attempt per turn: a second pass over the same turn would
     // re-summarize history the user has not refilled yet.
     let compactionAttempted = false
+    // A provider can reject the prompt before any usage sample crosses the
+    // threshold. Recovery gets one attempt per turn, separate from the
+    // threshold pass, so a preflight miss does not strand the turn.
+    let overflowRecoveryAttempted = false
     // Nudge budgets: one silent/todo reminder per turn, a capped number of
     // resumes after max-tokens. `lastVisibleTextAt` tracks user-visible text,
     // not reasoning or tool traffic.
@@ -745,7 +808,7 @@ export class SessionDriver {
         })
         return
       }
-      for (let step = 1; step <= this.settings.maxSteps; step += 1) {
+      stepLoop: for (let step = 1; step <= this.settings.maxSteps; step += 1) {
         currentStep = step
         if (controller.signal.aborted) {
           closeTurn(abortedReason())
@@ -811,7 +874,7 @@ export class SessionDriver {
         if (permissionSeq > loopGuardPermissionSeq) loopGuard.reset()
         loopGuardPermissionSeq = Math.max(loopGuardPermissionSeq, scannedToSeq)
         let modelEvents = this.modelEventsFor(sessionId, events, role)
-        let surface = deriveSurface(modelEvents)
+        let surface = this.surfaceForSession(sessionId, modelEvents, selection)
         let messages = withCacheProvenance(surface)
         const permission = this.permissionStateOf(sessionId)
         const schemas = this.schemasFor(permission, sessionId, session.header)
@@ -859,7 +922,7 @@ export class SessionDriver {
           })
           events = this.store.read(sessionId)?.events ?? events
           modelEvents = this.modelEventsFor(sessionId, events, role)
-          surface = deriveSurface(modelEvents)
+          surface = this.surfaceForSession(sessionId, modelEvents, selection)
           messages = withCacheProvenance(surface)
         }
         // The request header is the durable baseline the frozen system is
@@ -893,44 +956,121 @@ export class SessionDriver {
           ...(requestWindow ? { context_window: requestWindow } : {}),
         })
 
-        const blocks: ContentBlock[] = []
-        const sourceSeqs: number[] = []
+        let blocks: ContentBlock[] = []
+        let sourceSeqs: number[] = []
         let usage: TokenUsage | undefined
         let finishKind: string | undefined
         let firstTokenTime: number | undefined
+        let llmAttempt = 0
+        // The request model is fixed for this step; selection may be swapped by
+        // a tool mid-batch, but the context budget belongs to the request that
+        // produced the calls.
+        const requestModel = selection.model
 
-        // A request in flight refreshes the cache itself; drop any timer armed
-        // by the previous step so it cannot race this one.
-        const request = {
-          provider,
-          model: selection.model,
-          // Cap the aggregate image payload before it becomes a request.
-          messages: applyMediaBudget(messages).messages,
-          system,
-          tools: schemas,
-          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-          cacheKey: sessionId,
-          signal: controller.signal,
-        }
-        this.cacheWarmer.remember(sessionId, provider, request, cacheSettings.cacheWarming.mode)
-        this.cacheWarmer.cancel(sessionId)
-        const stream = streamFor(request)
+        // One step may spend several model attempts. A transient failure
+        // before any tool has run is safe to retry: the step is still open and
+        // the next attempt rebuilds the assistant output from scratch. Each
+        // attempt reuses the same frozen request; only the stream is replayed.
+        for (;;) {
+          llmAttempt += 1
+          blocks = []
+          sourceSeqs = []
+          usage = undefined
+          finishKind = undefined
+          firstTokenTime = undefined
 
-        for await (const chunk of stream) {
-          const envelope = append({ type: 'assistant-chunk', turn, step, chunk })
-          if (envelope) {
-            sourceSeqs.push(envelope.seq)
-            if (
-              firstTokenTime === undefined &&
-              (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta')
-            ) {
-              firstTokenTime = envelope.time
+          // A request in flight refreshes the cache itself; drop any timer armed
+          // by the previous step so it cannot race this one.
+          const request = {
+            provider,
+            model: requestModel,
+            // Cap the aggregate image payload before it becomes a request.
+            messages: applyMediaBudget(messages).messages,
+            system,
+            tools: schemas,
+            ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+            cacheKey: sessionId,
+            signal: controller.signal,
+          }
+          this.cacheWarmer.remember(sessionId, provider, request, cacheSettings.cacheWarming.mode)
+          this.cacheWarmer.cancel(sessionId)
+          const stream = streamFor(request)
+
+          let streamError: unknown
+          try {
+            for await (const chunk of stream) {
+              const envelope = append({ type: 'assistant-chunk', turn, step, chunk })
+              if (envelope) {
+                sourceSeqs.push(envelope.seq)
+                if (
+                  firstTokenTime === undefined &&
+                  (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta')
+                ) {
+                  firstTokenTime = envelope.time
+                }
+              }
+              if (chunk.type === 'block-end') blocks.push(chunk.block)
+              else if (chunk.type === 'usage') usage = chunk.usage
+              else if (chunk.type === 'finish') finishKind = chunk.reason.kind
+              else if (chunk.type === 'text-delta' && chunk.text !== '') lastVisibleTextAt = Date.now()
+            }
+          } catch (error) {
+            streamError = error
+          }
+          if (streamError === undefined) break
+
+          if (
+            !overflowRecoveryAttempted &&
+            !compactionAttempted &&
+            !controller.signal.aborted &&
+            isContextOverflowError(streamError) &&
+            loadConsoleCacheSettings(this.store.home).compaction.enabled
+          ) {
+            overflowRecoveryAttempted = true
+            append({ type: 'step-end', turn, step })
+            stepOpen = false
+            const outcome = await compactSession({
+              store: this.store,
+              config: this.getConfig(),
+              sessionId,
+              selection,
+              reason: 'overflow',
+            }).catch(() => 'failed' as const)
+            if (outcome === 'compacted' && !controller.signal.aborted) {
+              // Compaction hid a prefix; refresh the auto context channels
+              // before the rebuilt step sends its request.
+              this.applyInjections(sessionId, session.header)
+              this.cacheWarmer.cancel(sessionId)
+              continue stepLoop
             }
           }
-          if (chunk.type === 'block-end') blocks.push(chunk.block)
-          else if (chunk.type === 'usage') usage = chunk.usage
-          else if (chunk.type === 'finish') finishKind = chunk.reason.kind
-          else if (chunk.type === 'text-delta' && chunk.text !== '') lastVisibleTextAt = Date.now()
+
+          if (
+            controller.signal.aborted ||
+            llmAttempt > this.settings.maxLlmRetries ||
+            !isRetryableLlmError(streamError)
+          ) {
+            throw streamError
+          }
+
+          const delay = retryDelayMs(
+            streamError,
+            llmAttempt,
+            this.settings.llmRetryBaseMs,
+            this.settings.llmRetryMaxMs,
+          )
+          const failure = retryFailureOf(streamError)
+          append({
+            type: 'retry-attempt',
+            turn,
+            step,
+            attempt: llmAttempt,
+            code: failure.code,
+            message: failure.message,
+            delay_ms: delay,
+          })
+          await sleepWithAbort(delay, controller.signal)
+          if (controller.signal.aborted) throw streamError
         }
 
         append({
@@ -1026,7 +1166,7 @@ export class SessionDriver {
         )), {
           sessionId,
           store: this.outputStore,
-          contextWindow: contextWindowOf(provider, request.model),
+          contextWindow: contextWindowOf(provider, requestModel),
           canPage: schemas.some((tool) => tool.name === 'read_tool_output'),
         })
         for (let index = 0; index < calls.length; index += 1) {
@@ -1235,13 +1375,14 @@ export class SessionDriver {
     if (preset && !preset.features.compaction) return
     const events = this.store.read(sessionId)?.events ?? []
     if (events.length === 0) return
-    const surface = deriveSurface(events)
+    const surface = this.surfaceForSession(sessionId, events, { provider: provider.id, model })
     if (surface.length === 0) return
     const pressure = estimatePressure(
       events,
       surface,
       contextWindowOf(provider, model),
       compactionRatio,
+      this.imageFamilyFor({ provider: provider.id, model }),
     )
     const decision = planMicrocompact(
       surface,
@@ -1306,15 +1447,24 @@ export class SessionDriver {
     }
     const preset = this.services?.presetFor?.(options.sessionId, options.header)
     if (preset && !preset.features.compaction) return { stop: false, compacted: false }
+    if (!loadConsoleCacheSettings(this.store.home).compaction.enabled) {
+      return { stop: false, compacted: false }
+    }
 
     const events = this.store.read(options.sessionId)?.events ?? []
     if (events.length === 0) return { stop: false, compacted: false }
-    const surface = deriveSurface(events)
+    const surface = this.surfaceForSession(options.sessionId, events, options.selection)
     if (surface.length === 0) return { stop: false, compacted: false }
     const window = contextWindowOf(options.provider, options.model)
     const threshold = compactionThresholdTokens(window, options.ratio)
     if (threshold === null || threshold <= 0) return { stop: false, compacted: false }
-    const pressure = estimatePressure(events, surface, window, options.ratio)
+    const pressure = estimatePressure(
+      events,
+      surface,
+      window,
+      options.ratio,
+      this.imageFamilyFor(options.selection),
+    )
     if (!pressure || pressure.projectedTokens < threshold) {
       return { stop: false, compacted: false }
     }
@@ -1336,6 +1486,7 @@ export class SessionDriver {
       sessionId: options.sessionId,
       selection: options.selection,
       signal: options.signal,
+      reason: 'threshold',
       onFailed: (message) => {
         failure = message
       },

@@ -86,12 +86,25 @@ function toAnthropicMessages(messages: ChatMessage[]): EncodedMessages {
     const meta = cacheMetaOf(message)
     if (message.role === 'user') {
       const parts: unknown[] = []
-      if (message.content) parts.push({ type: 'text', text: message.content })
-      for (const image of message.images ?? []) {
-        parts.push({
-          type: 'image',
-          source: { type: 'base64', media_type: image.mime, data: image.data },
-        })
+      if (message.parts && message.parts.length > 0) {
+        for (const part of message.parts) {
+          if (part.type === 'text') {
+            if (part.text) parts.push({ type: 'text', text: part.text })
+          } else {
+            parts.push({
+              type: 'image',
+              source: { type: 'base64', media_type: part.image.mime, data: part.image.data },
+            })
+          }
+        }
+      } else {
+        if (message.content) parts.push({ type: 'text', text: message.content })
+        for (const image of message.images ?? []) {
+          parts.push({
+            type: 'image',
+            source: { type: 'base64', media_type: image.mime, data: image.data },
+          })
+        }
       }
       push('user', parts, meta)
       continue

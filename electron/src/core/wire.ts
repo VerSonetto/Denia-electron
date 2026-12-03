@@ -9,6 +9,9 @@ import type { SubagentDescriptor } from '../subagents/types.ts'
 
 export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
 
+/** Compaction methods Denia can select. `shake` is an inline cleanup pass. */
+export type CompactionMethodName = 'remote' | 'snapcompact' | 'handoff' | 'shake' | 'soft'
+
 export interface ToolCallRef {
   id: string
   name: string
@@ -21,14 +24,26 @@ export interface ImageData {
   path?: string
 }
 
+/** One ordered wire content block. `parts` supersedes `content` + `images`. */
+export type MessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; image: ImageData }
+
 export interface ChatMessage {
   role: ChatRole
   content: string
   images?: ImageData[]
+  /**
+   * Ordered mixed content (text/image). Compaction archives need text before
+   * and after their imaged middle, which `content` + `images` cannot express.
+   */
+  parts?: MessagePart[]
   reasoningContent?: string
   reasoningReplay?: Array<{ protocol: string; payload: unknown }>
   toolCalls?: ToolCallRef[]
   toolCallId?: string
+  /** Compaction archive frames: protected from the per-request media budget. */
+  archive?: boolean
   /** Prompt-cache provenance; runtime-only, never persisted. */
   cache?: MessageCache
 }
@@ -291,6 +306,16 @@ export type SessionEvent =
       keep_from: number
       pre_tokens?: number
       post_tokens?: number
+      /** Harness method that produced this record (display + replay policy). */
+      method?: CompactionMethodName
+      /** Short display summary; never a replacement for `summary`. */
+      short_summary?: string
+      /** Versioned auxiliary payload (archive frames / native replay state). */
+      payload_id?: string
+      /** Cumulative read/modified files at the cut. */
+      details?: unknown
+      /** Record-format version; absent means the legacy text-summary shape. */
+      version?: number
     }
   | { type: 'agent-preset'; preset: string }
   | {
@@ -319,6 +344,22 @@ export type SessionEvent =
       header: RequestHeaderSnapshot
       reason: 'initial' | 'resume' | 'change' | 'series'
       starts_series?: boolean
+    }
+  | {
+      /**
+       * One transient provider failure was absorbed by the retry policy.
+       *
+       * `attempt` is the retry ordinal (1 = the first retry after the initial
+       * request); `delay_ms` is the wait before that retry starts. The event is
+       * persistent so a follower that reconnects can still explain the gap.
+       */
+      type: 'retry-attempt'
+      turn: number
+      step: number
+      attempt: number
+      code: string
+      message: string
+      delay_ms: number
     }
 
 export interface SessionEnvelope {

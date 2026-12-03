@@ -150,7 +150,9 @@ export function useComposerSlash({ activeId, inert, prompt, promptRef, setPrompt
    * 手动压缩的转发 ref:`pickSlash` 定义在 `runCompact` 之前(菜单逻辑靠
    * 前),用 ref 拿到最新实现,免得把整块压缩逻辑提前搬上来。
    */
-  const runCompactRef = useRef<(id: string) => Promise<void>>(async () => {})
+  const runCompactRef = useRef<
+    (id: string, options?: { mode?: 'soft' | 'remote' | 'snapcompact' | 'handoff'; instructions?: string }) => Promise<void>
+  >(async () => {})
 
   const pickSlash = useCallback(
     (candidate: SlashCandidate) => {

@@ -24,11 +24,22 @@ export interface GenerateRequest {
 export class LlmRequestError extends Error {
   readonly code: string
   readonly status?: number
+  /** Provider `Retry-After` hint in milliseconds, when one was sent. */
+  readonly retryAfterMs?: number
+  /** Provider request id for diagnostics, when one was sent. */
+  readonly requestId?: string
 
-  constructor(message: string, code: string, status?: number) {
+  constructor(
+    message: string,
+    code: string,
+    status?: number,
+    details: { retryAfterMs?: number; requestId?: string } = {},
+  ) {
     super(message)
     this.name = 'LlmRequestError'
     this.code = code
     this.status = status
+    if (details.retryAfterMs !== undefined) this.retryAfterMs = details.retryAfterMs
+    if (details.requestId !== undefined) this.requestId = details.requestId
   }
 }

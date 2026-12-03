@@ -19,6 +19,7 @@ import type {
 } from '../core/wire.ts'
 import { isRecord } from './normalize.ts'
 import { StreamAssembler } from './stream-assembler.ts'
+import { parseRetryAfter } from './client.ts'
 import { LlmRequestError, type GenerateRequest } from './types.ts'
 
 export const GEMINI_PROTOCOL = 'gemini-generate-content'
@@ -171,9 +172,19 @@ function toGeminiMessages(
     }
     if (message.role === 'user') {
       const parts: GeminiPart[] = []
-      if (message.content) parts.push({ text: message.content })
-      for (const image of message.images ?? []) {
-        parts.push({ inlineData: { mimeType: image.mime, data: image.data } })
+      if (message.parts && message.parts.length > 0) {
+        for (const part of message.parts) {
+          if (part.type === 'text') {
+            if (part.text) parts.push({ text: part.text })
+          } else {
+            parts.push({ inlineData: { mimeType: part.image.mime, data: part.image.data } })
+          }
+        }
+      } else {
+        if (message.content) parts.push({ text: message.content })
+        for (const image of message.images ?? []) {
+          parts.push({ inlineData: { mimeType: image.mime, data: image.data } })
+        }
       }
       mergeContent(contents, 'user', parts)
       continue
@@ -429,19 +440,31 @@ function bodyOf(request: GenerateRequest): GeminiBody {
   return body
 }
 
-function requestError(text: string, status: number): LlmRequestError {
+function requestError(text: string, status: number, headers?: Headers): LlmRequestError {
+  const retryAfter = parseRetryAfter(headers?.get('retry-after'))
+  const requestId =
+    headers?.get('x-request-id') ?? headers?.get('request-id') ?? headers?.get('x-goog-request-id') ?? undefined
+  const details = {
+    ...(retryAfter !== undefined ? { retryAfterMs: retryAfter } : {}),
+    ...(requestId ? { requestId } : {}),
+  }
   try {
     const parsed = JSON.parse(text) as unknown
     const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined
     const message = error ? str(error.message) : undefined
     const code = error ? str(error.status) : undefined
     if (message !== undefined) {
-      return new LlmRequestError(message, code ?? `http-${status}`, status)
+      return new LlmRequestError(message, code ?? `http-${status}`, status, details)
     }
   } catch {
     // Plain-text error body: keep it verbatim below.
   }
-  return new LlmRequestError(text.length > 0 ? text : `HTTP ${status}`, `http-${status}`, status)
+  return new LlmRequestError(
+    text.length > 0 ? text : `HTTP ${status}`,
+    `http-${status}`,
+    status,
+    details,
+  )
 }
 
 async function openStream(request: GenerateRequest): Promise<Response> {
@@ -461,7 +484,7 @@ async function openStream(request: GenerateRequest): Promise<Response> {
       'llm-error',
     )
   }
-  if (!response.ok) throw requestError(await response.text(), response.status)
+  if (!response.ok) throw requestError(await response.text(), response.status, response.headers)
   if (!response.body) throw new LlmRequestError('stream has no body', 'STREAM_CLOSED')
   return response
 }

@@ -45,9 +45,22 @@ function toInput(messages: ChatMessage[]): unknown[] {
   for (const message of messages) {
     if (message.role === 'user') {
       const parts: unknown[] = []
-      if (message.content) parts.push({ type: 'input_text', text: message.content })
-      for (const image of message.images ?? []) {
-        parts.push({ type: 'input_image', image_url: `data:${image.mime};base64,${image.data}` })
+      if (message.parts && message.parts.length > 0) {
+        for (const part of message.parts) {
+          if (part.type === 'text') {
+            if (part.text) parts.push({ type: 'input_text', text: part.text })
+          } else {
+            parts.push({
+              type: 'input_image',
+              image_url: `data:${part.image.mime};base64,${part.image.data}`,
+            })
+          }
+        }
+      } else {
+        if (message.content) parts.push({ type: 'input_text', text: message.content })
+        for (const image of message.images ?? []) {
+          parts.push({ type: 'input_image', image_url: `data:${image.mime};base64,${image.data}` })
+        }
       }
       input.push({ role: 'user', content: parts })
       continue

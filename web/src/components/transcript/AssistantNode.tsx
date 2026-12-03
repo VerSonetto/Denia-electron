@@ -32,6 +32,27 @@ export function AssistantNode({
     .join('\n\n')
   return (
     <div className="msg-assistant msg-copy-anchor">
+      {node.retry && (
+        <div
+          className="assistant-retry"
+          role="status"
+          aria-live="polite"
+          title={node.retry.message}
+        >
+          <span className="assistant-retry-spinner" aria-hidden="true" />
+          <span className="assistant-retry-label">
+            {t('llmRetryAttempt', { attempt: node.retry.attempt })}
+          </span>
+          <span className="assistant-retry-detail">
+            {node.retry.delayMs >= 1_000
+              ? t('llmRetryWaiting', {
+                  seconds: Math.ceil(node.retry.delayMs / 1_000),
+                  code: node.retry.code,
+                })
+              : t('llmRetryImmediate', { code: node.retry.code })}
+          </span>
+        </div>
+      )}
       {node.blocks.map((block, index) => {
         if (block.kind === 'tool-call' || block.text.trim().length === 0) return null
         if (block.kind === 'reasoning') {

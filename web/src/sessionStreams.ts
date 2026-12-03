@@ -71,7 +71,29 @@ export interface SessionStreamListener {
   onEnvelope(envelope: SessionEnvelope): void
   /** 会话已不存在(被删除):视图应卸载,引擎停止重连。 */
   onNotFound?(): void
+  /**
+   * 链路健康状态:重连中 / 快照已恢复。
+   * 只在真正断流、断档或显式重同步时变化;为新增监听补快照不报"断线"。
+   */
+  onLinkChange?(state: SessionLinkState): void
 }
+
+/**
+ * 会话流链路状态。
+ *
+ * `reconnecting` = 断流/断档后正在退避重连(内容可能暂时停在旧快照);
+ * `recovered` = 重连快照已交付、cursor 已校正,短暂停留后自动回 `live`。
+ */
+export type SessionLinkPhase = 'connecting' | 'live' | 'reconnecting' | 'recovered'
+
+export interface SessionLinkState {
+  phase: SessionLinkPhase
+  /** 进入该状态的时间(epoch ms),供界面做短暂停留/计时。 */
+  since: number
+}
+
+/** "已恢复"提示的停留时间:够看清,又不长期占用会话头部。 */
+const RECOVERED_HOLD_MS = 3_200
 
 interface StreamState {
   sessionId: string
@@ -92,6 +114,9 @@ interface StreamState {
   /** 多个视图监听共用在途快照,不为新增监听重复扫描日志。 */
   snapshotPending: boolean
   snapshotReady: boolean
+  /** 当前链路状态与"已恢复"提示的收起定时器。 */
+  link: SessionLinkState
+  linkTimer: number | null
 }
 
 /** 初始快照只拉尾部这么多事件,避免长会话一次全量进前端。 */
@@ -101,6 +126,29 @@ const streams = new Map<string, StreamState>()
 
 function now() {
   return Date.now()
+}
+
+/** 广播链路状态;同一状态的重复写入不通知。 */
+function publishLink(
+  state: StreamState,
+  phase: SessionLinkPhase,
+  holdMs = 0,
+): void {
+  if (state.dead) return
+  if (state.linkTimer !== null) {
+    window.clearTimeout(state.linkTimer)
+    state.linkTimer = null
+  }
+  if (state.link.phase !== phase) {
+    state.link = { phase, since: now() }
+    for (const listener of state.listeners) listener.onLinkChange?.(state.link)
+  }
+  if (holdMs > 0) {
+    state.linkTimer = window.setTimeout(() => {
+      state.linkTimer = null
+      publishLink(state, 'live')
+    }, holdMs)
+  }
 }
 
 function stateOf(id: string): StreamState {
@@ -121,6 +169,8 @@ function stateOf(id: string): StreamState {
       followRequested: false,
       snapshotPending: false,
       snapshotReady: false,
+      link: { phase: 'connecting', since: now() },
+      linkTimer: null,
     }
     streams.set(id, state)
   }
@@ -145,6 +195,10 @@ function clearTimers(state: StreamState) {
     window.clearTimeout(state.watchdogTimer)
     state.watchdogTimer = null
   }
+  if (state.linkTimer !== null) {
+    window.clearTimeout(state.linkTimer)
+    state.linkTimer = null
+  }
 }
 
 function abortAndNull(state: StreamState) {
@@ -157,8 +211,9 @@ function abortAndNull(state: StreamState) {
 }
 
 /** (重)连接:先有限窗口快照,按需再 follow。gen 守卫所有回调。 */
-function reconnect(id: string, state: StreamState) {
+function reconnect(id: string, state: StreamState, announceLoss = false) {
   if (state.dead) return
+  if (announceLoss) publishLink(state, 'reconnecting')
   if (state.retryTimer !== null) {
     window.clearTimeout(state.retryTimer)
     state.retryTimer = null
@@ -197,6 +252,13 @@ function reconnect(id: string, state: StreamState) {
         disposeState(state)
         return
       }
+      // Snapshot already delivered above, so "recovered" can be shown only now:
+      // the transcript has been rebuilt from the authoritative window.
+      if (state.link.phase === 'reconnecting') {
+        publishLink(state, 'recovered', RECOVERED_HOLD_MS)
+      } else if (state.link.phase === 'connecting') {
+        publishLink(state, 'live')
+      }
       if (state.followRequested) {
         openFollow(id, state, gen)
       }
@@ -234,12 +296,15 @@ function isNotFound(error: unknown): boolean {
 
 function scheduleRetry(id: string, state: StreamState) {
   if (state.dead || state.retryTimer !== null) return
+  // A stream that keeps failing must be visible: otherwise the transcript
+  // silently freezes while the model is still (or no longer) running.
+  publishLink(state, 'reconnecting')
   const delay = state.retryDelayMs
   state.retryDelayMs = Math.min(state.retryDelayMs * 2, 10_000)
   state.retryTimer = window.setTimeout(() => {
     state.retryTimer = null
     if (state.dead) return
-    reconnect(id, state)
+    reconnect(id, state, true)
   }, delay)
 }
 
@@ -386,13 +451,16 @@ function resnapshot(id: string, state: StreamState) {
   const nowMs = now()
   if (nowMs - state.resnapshotAt < 300) return
   state.resnapshotAt = nowMs
-  reconnect(id, state)
+  reconnect(id, state, true)
 }
 
 /** 注册监听并保证流存活;返回注销函数。 */
 export function attach(id: string, listener: SessionStreamListener): () => void {
   const state = stateOf(id)
   state.listeners.add(listener)
+  // Late listeners (permission/stat hooks mounting after the transcript) need
+  // the current health immediately, without waiting for the next transition.
+  listener.onLinkChange?.(state.link)
   // 在途响应会交付给当前全部监听者。已加载后新增监听仍需重快照,
   // 以免缓存另一份不断增长的事件流来补发历史。
   if (!state.snapshotPending) reconnect(id, state)
@@ -423,7 +491,7 @@ export function dropSession(id: string): void {
 export function invalidateSession(id: string): void {
   const state = streams.get(id)
   if (!state || state.dead) return
-  reconnect(id, state)
+  reconnect(id, state, true)
 }
 
 /** 引擎全量清理(仅测试/应用卸载)。 */

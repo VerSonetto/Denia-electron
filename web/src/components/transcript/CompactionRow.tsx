@@ -27,13 +27,17 @@ export function CompactionRow({ node }: { node: Extract<TranscriptNode, { kind: 
         title={`replaces ${node.replacesFrom}..${node.replacesTo}, keep ${node.keepFrom}`}
       >
         <span className="badge">{t('contextCompacted')}</span>
+        {node.method !== undefined && (
+          <span className="compaction-method">{node.method}</span>
+        )}
         <span className="compaction-meta">
-          {pre > 0 && post > 0
-            ? t('contextCompactionTokens', { pre, post, saved })
-            : t('contextCompactionRange', {
-                from: node.replacesFrom,
-                to: node.replacesTo,
-              })}
+          {node.shortSummary ??
+            (pre > 0 && post > 0
+              ? t('contextCompactionTokens', { pre, post, saved })
+              : t('contextCompactionRange', {
+                  from: node.replacesFrom,
+                  to: node.replacesTo,
+                }))}
         </span>
         <span className="chevron">{open ? '▾' : '▸'}</span>
       </button>

@@ -10,7 +10,16 @@ await build({
   format: 'esm',
   target: 'node22',
   outfile: 'dist/main.js',
-  external: ['electron', '@zhizhuodemao/patchright', '@lydell/node-pty', 'ws'],
+  external: [
+    'electron',
+    '@zhizhuodemao/patchright',
+    '@lydell/node-pty',
+    'ws',
+    // N-API image renderer for snapcompact; loaded from node_modules so the
+    // platform-specific binary is not bundled into the JS entry.
+    '@napi-rs/canvas',
+    '@napi-rs/canvas*',
+  ],
   sourcemap: true,
   logLevel: 'info',
   // `import.meta.dirname` is provided by Node 20.11+ / Electron's Node.

@@ -3,7 +3,13 @@
 // Only settled message events participate. Streaming chunks, transient
 // tool-output increments and UI state events stay out of the model surface.
 
-import type { ChatMessage, ContentBlock, Envelope, QuotedContext } from '../core/wire.ts'
+import type { ChatMessage, ContentBlock, Envelope, ModelSelection, QuotedContext } from '../core/wire.ts'
+import {
+  archiveLeadText,
+  archiveParts,
+  archiveTextView,
+  isSnapcompactArchive,
+} from './compaction/archive.ts'
 
 function userContent(text: string, quotes: QuotedContext[] | undefined): string {
   if (!quotes?.length) return text
@@ -60,16 +66,58 @@ export interface SurfaceItem {
   message: ChatMessage
   isError: boolean
   channel: string | null
+  /** Synthetic rows (compaction summaries) are not user-authored prompts. */
+  synthetic?: boolean
+  /** Auxiliary payload id behind a synthetic archive summary. */
+  payloadId?: string
   /** Local tool metadata used when compacting evidence; not part of the request. */
   toolMeta?: unknown
 }
 
-export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
+export interface SurfaceOptions {
+  /** Resolve a versioned compaction payload (snapcompact archive, ...). */
+  loadCompactionPayload?: (payloadId: string) => unknown
+  /** Attach archive images; false keeps a text-only view. Defaults to true. */
+  archiveImages?: boolean
+  /** Replace an archive summary with its recovered source text (summarizer input). */
+  archiveTextForSummary?: boolean
+  /** Budget for the text-only archive view. */
+  archiveTextChars?: number
+  /** Reader model, for diagnostics and future replay compatibility. */
+  model?: ModelSelection
+}
+
+type CompactionEvent = Extract<Envelope, { type: 'compaction-summary' }>
+
+function compactionMessage(event: CompactionEvent, options: SurfaceOptions): ChatMessage {
+  if (event.method === 'snapcompact' && event.payload_id && options.loadCompactionPayload) {
+    const payload = options.loadCompactionPayload(event.payload_id)
+    if (isSnapcompactArchive(payload)) {
+      const lead = archiveLeadText(payload)
+      if (options.archiveTextForSummary) {
+        return {
+          role: 'user',
+          content: `${lead}\n\n${archiveTextView(payload, options.archiveTextChars ?? 24_000)}`,
+        }
+      }
+      const vision = options.archiveImages !== false
+      return {
+        role: 'user',
+        content: lead,
+        parts: archiveParts(payload, vision, options.archiveTextChars),
+        archive: true,
+      }
+    }
+  }
+  return { role: 'user', content: event.summary }
+}
+
+export function deriveSurface(events: readonly Envelope[], options: SurfaceOptions = {}): SurfaceItem[] {
   type Compaction = {
     from: number
     to: number
     keepFrom: number
-    summary: string
+    event: CompactionEvent
   }
   const compactions: Compaction[] = []
   for (const event of events) {
@@ -78,7 +126,7 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
         from: event.replaces_from,
         to: event.replaces_to,
         keepFrom: event.keep_from,
-        summary: event.summary,
+        event,
       })
     }
   }
@@ -100,10 +148,10 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
         (other) => other !== item && item.keepFrom >= other.from && item.keepFrom <= other.to,
       ),
   )
-  const summaryBefore = (seq: number): string | null => {
+  const summaryBefore = (seq: number): CompactionEvent | null => {
     for (let index = activeCompactions.length - 1; index >= 0; index -= 1) {
       const item = activeCompactions[index]!
-      if (item.keepFrom === seq) return item.summary
+      if (item.keepFrom === seq) return item.event
     }
     return null
   }
@@ -124,9 +172,11 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
       // later rewrites can still locate it by seq.
       surface.push({
         seq: Math.max(0, event.seq - 1),
-        message: { role: 'user', content: summary },
+        message: compactionMessage(summary, options),
         isError: false,
         channel: null,
+        synthetic: true,
+        ...(summary.payload_id ? { payloadId: summary.payload_id } : {}),
       })
     }
     if (skipped(event.seq)) continue
@@ -238,8 +288,11 @@ export function deriveSurface(events: readonly Envelope[]): SurfaceItem[] {
   return surface
 }
 
-export function deriveHistory(events: readonly Envelope[]): ChatMessage[] {
-  return deriveSurface(events).map((item) => item.message)
+export function deriveHistory(
+  events: readonly Envelope[],
+  options: SurfaceOptions = {},
+): ChatMessage[] {
+  return deriveSurface(events, options).map((item) => item.message)
 }
 
 /**

@@ -69,6 +69,30 @@ test('message cost: role frame, content, images, reasoning and tool calls', () =
   assert.equal(estimateMessageChars({ role: 'user', content: '你好' }), 2)
 })
 
+test('image tokens are priced by the reader family, not by base64 length', () => {
+  const data =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+  const message = {
+    role: 'user' as const,
+    content: 'hello',
+    parts: [
+      { type: 'text' as const, text: 'hello' },
+      { type: 'image' as const, image: { mime: 'image/png', data } },
+    ],
+  }
+  const openai = estimateMessageTokens(message, { imageFamily: 'openai' })
+  assert.ok(openai < 400, `openai cost must not follow the encoded string: ${openai}`)
+  const anonymous = estimateMessageTokens(message)
+  assert.equal(anonymous, estimateMessageTokens(message, { imageFamily: 'unknown' }))
+  assert.ok(anonymous > openai)
+  // The legacy shape stays readable and uses the same pricing rule.
+  const legacy = estimateMessageTokens(
+    { role: 'user', content: 'hello', images: [{ mime: 'image/png', data }] },
+    { imageFamily: 'openai' },
+  )
+  assert.ok(legacy > 0 && legacy < 400, `legacy image cost: ${legacy}`)
+})
+
 test('snapshot: baseline rows, skills and tool sources are disjoint', () => {
   const surface: SurfaceItem[] = [
     item(1, 'runtime-context', { role: 'user', content: '运行时事实 abc' }),

@@ -8,6 +8,7 @@ import { AgentPresetSelector } from './AgentPresetSelector';
 import { IconCheck, IconChevron, IconDownload, IconPanelOpen, IconPlus, IconProject } from './icons';
 import type { ExportFormat } from '../lib/exportSession';
 import type { AgentPresetsView } from '../api';
+import type { SessionLinkState } from '../sessionStreams';
 import * as api from '../api';
 import { notify } from '../appStore';
 import { downloadFile, serializeSession } from '../lib/exportSession';
@@ -27,6 +28,7 @@ export function SessionHeader({
   runtimeCounts,
   runtimeCollapsed,
   onExpandRuntime,
+  link,
   exportOpen,
   exportBusy,
   setExportOpen,
@@ -43,6 +45,8 @@ export function SessionHeader({
   runtimeCounts?: { agents: number; jobs: number }
   runtimeCollapsed?: boolean
   onExpandRuntime?: () => void
+  /** 事件流链路状态:断流重连与快照恢复的唯一提示位。 */
+  link?: SessionLinkState | null
   exportOpen: boolean
   exportBusy: boolean
   setExportOpen: Dispatch<SetStateAction<boolean>>
@@ -88,6 +92,18 @@ export function SessionHeader({
             presetId={agentPresetId}
             presets={agentPresetCatalog?.presets ?? []}
           />
+        )}
+        {link?.phase === 'reconnecting' && (
+          <span className="session-link-status reconnecting" role="status" aria-live="polite">
+            <span className="session-link-spinner" aria-hidden="true" />
+            {t('streamReconnecting')}
+          </span>
+        )}
+        {link?.phase === 'recovered' && (
+          <span className="session-link-status recovered" role="status" aria-live="polite">
+            <IconCheck size={12} aria-hidden="true" />
+            {t('streamRecovered')}
+          </span>
         )}
         {runtimeCollapsed && runtimeCounts && onExpandRuntime && (runtimeCounts.agents > 0 || runtimeCounts.jobs > 0) && (
           <button type="button" className="runtime-header-entry" onClick={onExpandRuntime} aria-label={t('runtimeExpand')}>

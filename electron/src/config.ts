@@ -24,6 +24,21 @@ export type WireProtocol =
   | 'anthropic-messages'
   | 'gemini-generate-content'
 
+/** Declared provider-native compaction lane for a model route. */
+export interface RemoteCompactionConfig {
+  enabled?: boolean
+  /** Wire API override for the compaction request. */
+  api?: WireProtocol
+  /** Provider-native compact endpoint (OpenAI V1 `/responses/compact`). */
+  endpoint?: string
+  /** Streaming Responses compaction endpoint (OpenAI V2 `compaction_trigger`). */
+  streamingEndpoint?: string
+  v2Endpoint?: string
+  v2StreamingEnabled?: boolean
+  /** Model id sent to the compaction endpoint when it differs from the chat model. */
+  model?: string
+}
+
 export interface ProviderModelConfig {
   id: string
   name?: string
@@ -32,6 +47,7 @@ export interface ProviderModelConfig {
   inputModalities?: string[]
   thinkingSupported?: boolean
   reasoningEfforts?: string[]
+  remoteCompaction?: RemoteCompactionConfig
 }
 
 export interface ProviderConfig {
@@ -44,6 +60,8 @@ export interface ProviderConfig {
   models: ProviderModelConfig[]
   defaultContextWindow?: number
   defaultMaxTokens?: number
+  /** Provider-wide input modalities, used when a model omits its own list. */
+  inputModalities?: string[]
   headers?: Record<string, string>
   inlineThinkTags?: boolean
   /** Replay assistant reasoning text back in `chat/completions` history.
@@ -199,8 +217,29 @@ function stringArray(value: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined
 }
 
+function remoteCompactionFromRaw(raw: unknown): RemoteCompactionConfig | undefined {
+  if (!isRecord(raw)) return undefined
+  const out: RemoteCompactionConfig = {
+    ...(typeof raw.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
+    ...(typeof raw.api === 'string' ? { api: normalizeProtocol(raw.api) } : {}),
+    ...(typeof raw.endpoint === 'string' && raw.endpoint.trim() ? { endpoint: raw.endpoint.trim() } : {}),
+    ...(typeof raw.streamingEndpoint === 'string' && raw.streamingEndpoint.trim()
+      ? { streamingEndpoint: raw.streamingEndpoint.trim() }
+      : {}),
+    ...(typeof raw.v2Endpoint === 'string' && raw.v2Endpoint.trim()
+      ? { v2Endpoint: raw.v2Endpoint.trim() }
+      : {}),
+    ...(typeof raw.v2StreamingEnabled === 'boolean'
+      ? { v2StreamingEnabled: raw.v2StreamingEnabled }
+      : {}),
+    ...(typeof raw.model === 'string' && raw.model.trim() ? { model: raw.model.trim() } : {}),
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function modelFromRaw(raw: unknown): ProviderModelConfig | null {
   if (!isRecord(raw) || typeof raw.id !== 'string' || raw.id.trim() === '') return null
+  const remoteCompaction = remoteCompactionFromRaw(raw.remoteCompaction)
   return {
     id: raw.id,
     ...(typeof raw.name === 'string' ? { name: raw.name } : {}),
@@ -209,6 +248,7 @@ function modelFromRaw(raw: unknown): ProviderModelConfig | null {
     ...(stringArray(raw.inputModalities) ? { inputModalities: stringArray(raw.inputModalities) } : {}),
     ...(typeof raw.thinkingSupported === 'boolean' ? { thinkingSupported: raw.thinkingSupported } : {}),
     ...(stringArray(raw.reasoningEfforts) ? { reasoningEfforts: stringArray(raw.reasoningEfforts) } : {}),
+    ...(remoteCompaction ? { remoteCompaction } : {}),
   }
 }
 
@@ -239,6 +279,7 @@ function providerFromRaw(
     ...(resolveSecret(apiKeyEnv, credentials) ? { apiKey: resolveSecret(apiKeyEnv, credentials) } : {}),
     protocol: normalizeProtocol(raw.protocol),
     models,
+    ...(stringArray(raw.inputModalities) ? { inputModalities: stringArray(raw.inputModalities) } : {}),
     ...(typeof raw.defaultContextWindow === 'number' ? { defaultContextWindow: raw.defaultContextWindow } : {}),
     ...(typeof raw.defaultMaxTokens === 'number' ? { defaultMaxTokens: raw.defaultMaxTokens } : {}),
     ...(headersFromRaw(raw.headers) ? { headers: headersFromRaw(raw.headers) } : {}),

@@ -72,6 +72,40 @@ export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   )
 }
 
+/** Case-insensitive header lookup for SDK errors that expose a `Headers`. */
+function headerOf(error: unknown, name: string): string | undefined {
+  const headers = (error as { headers?: { get?: (key: string) => string | null } }).headers
+  const value = headers?.get?.(name)
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+/**
+ * Parse a `Retry-After` header: delta seconds or an HTTP date. Values that
+ * cannot be understood fall back to the local exponential backoff.
+ */
+export function parseRetryAfter(value: string | null | undefined): number | undefined {
+  if (value === null || value === undefined) return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return undefined
+  if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : undefined
+  }
+  const date = Date.parse(trimmed)
+  if (Number.isNaN(date)) return undefined
+  return Math.max(0, date - Date.now())
+}
+
+/** Provider request id used by support tickets; header names vary by vendor. */
+function requestIdOf(error: unknown): string | undefined {
+  return (
+    headerOf(error, 'x-request-id') ??
+    headerOf(error, 'request-id') ??
+    headerOf(error, 'x-amzn-requestid') ??
+    headerOf(error, 'cf-ray')
+  )
+}
+
 /** Translate an SDK failure into the harness error shape the loop reports. */
 export function toRequestError(error: unknown): LlmRequestError {
   if (error instanceof LlmRequestError) return error
@@ -83,7 +117,12 @@ export function toRequestError(error: unknown): LlmRequestError {
       (value): value is string => typeof value === 'string' && value.length > 0,
     )
     const code = providerCode || (error.status ? `http-${error.status}` : 'llm-error')
-    return new LlmRequestError(error.message, code, error.status)
+    const retryAfterMs = parseRetryAfter(headerOf(error, 'retry-after'))
+    const requestId = requestIdOf(error)
+    return new LlmRequestError(error.message, code, error.status, {
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      ...(requestId !== undefined ? { requestId } : {}),
+    })
   }
   if (error instanceof Error) return new LlmRequestError(error.message, 'llm-error')
   return new LlmRequestError(String(error), 'llm-error')

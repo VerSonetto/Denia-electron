@@ -14,6 +14,7 @@ import type {
   ToolSchema,
 } from '../core/wire.ts'
 import type { ProviderConfig } from '../config.ts'
+import { estimateImageTokens, type ImageFamily } from '../llm/capabilities.ts'
 import type { SurfaceItem } from './history.ts'
 
 export const SYSTEM_UPDATE_CHANNEL = 'system-prompt-update'
@@ -129,10 +130,21 @@ function roughTokens(text: string): number {
   return Math.ceil(Array.from(text).length / 4)
 }
 
-function messageTokens(item: SurfaceItem): number {
+function messageTokens(item: SurfaceItem, imageFamily?: ImageFamily): number {
   const calls = item.message.toolCalls
     ?.reduce((sum, call) => sum + call.arguments.length, 0) ?? 0
-  return roughTokens(item.message.content) + Math.ceil(calls / 4)
+  const parts = item.message.parts
+  const text = parts && parts.length > 0
+    ? parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+    : item.message.content
+  let total = roughTokens(text) + Math.ceil(calls / 4)
+  // An image's encoded base64 length is not its billed prompt cost. Price it
+  // by the reader family so the threshold cannot be inflated by a screenshot.
+  const images = parts && parts.length > 0
+    ? parts.flatMap((part) => (part.type === 'image' ? [part.image] : []))
+    : (item.message.images ?? [])
+  for (const image of images) total += estimateImageTokens(image, imageFamily)
+  return total
 }
 
 /**
@@ -175,6 +187,7 @@ export function estimatePressure(
   surface: readonly SurfaceItem[],
   contextWindow: number | undefined,
   compactRatio = 0.9,
+  imageFamily?: ImageFamily,
 ): PressureEstimate | null {
   let anchorSeq: number | null = null
   let billed = 0
@@ -187,7 +200,7 @@ export function estimatePressure(
   const compactAt = compactionThresholdTokens(contextWindow, compactRatio)
   let trailing = 0
   for (const item of surface) {
-    if (item.seq > anchorSeq) trailing += messageTokens(item)
+    if (item.seq > anchorSeq) trailing += messageTokens(item, imageFamily)
   }
   return {
     anchorTokens: billed,

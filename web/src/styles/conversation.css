@@ -79,6 +79,38 @@
   opacity: 0.7;
 }
 
+/* 会话流链路状态:断流重连与快照恢复。放在标题块里,不新增独立横条,
+   也不和全局 /api/events 的断线提示抢同一块视觉。 */
+.session-link-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+}
+
+.session-link-status.reconnecting {
+  color: var(--warn);
+}
+
+.session-link-status.recovered {
+  color: var(--success);
+}
+
+.session-link-spinner {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: compacting-spin 0.7s linear infinite;
+}
+
 .session-preset-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1433,6 +1465,43 @@
   color: var(--label-primary);
 }
 
+/* 一次失败的模型尝试:重试期间顶替被清空的正文字块。首 token 到达或
+   本轮结算后由 fold 清掉,成功重试不会在历史里留下永久的"重试行"。 */
+.assistant-retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--label-secondary);
+}
+
+.assistant-retry-spinner {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: compacting-spin 0.7s linear infinite;
+}
+
+.assistant-retry-label {
+  flex: none;
+  font-weight: 600;
+}
+
+.assistant-retry-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--label-caption);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Smooth Stream's default fade, applied only to newly revealed text. */
 .streaming-paragraph-in {
   animation: streaming-paragraph-in 520ms ease-out both;
@@ -2738,7 +2807,9 @@
 
 /* 尊重"减少动态效果":转圈换成静止的环,信息不丢。 */
 @media (prefers-reduced-motion: reduce) {
-  .compacting-spinner {
+  .compacting-spinner,
+  .assistant-retry-spinner,
+  .session-link-spinner {
     animation: none;
     border-top-color: var(--border-l1);
     background: var(--label-caption);

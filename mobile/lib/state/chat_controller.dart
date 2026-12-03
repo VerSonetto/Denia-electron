@@ -295,14 +295,18 @@ class ChatController extends ChangeNotifier {
   }
 
   /// Ask the host to compact now; the outcome arrives on the follow stream.
-  Future<String?> compactContext() async {
+  Future<String?> compactContext({String? mode, String? instructions}) async {
     final DeniaApi api;
     try {
       api = _apiProvider();
     } catch (error) {
       return describeFailure(error);
     }
-    return api.compactSession(sessionId);
+    return api.compactSession(
+      sessionId,
+      mode: mode,
+      instructions: instructions,
+    );
   }
 
   Future<void> loadOlder() async {
@@ -361,8 +365,25 @@ class ChatController extends ChangeNotifier {
       if (command != null) {
         switch (command.kind) {
           case 'compact':
-            if (command.rest.isNotEmpty) return '/compact 不接受参数';
-            return await compactContext();
+            final rest = command.rest.trim();
+            final parts = rest.isEmpty
+                ? const <String>[]
+                : rest.split(RegExp(r'\s+'));
+            const modes = {'soft', 'remote', 'snapcompact', 'handoff'};
+            final mode = parts.isNotEmpty && modes.contains(parts.first)
+                ? parts.first
+                : null;
+            final instructions = (mode == null
+                    ? rest
+                    : parts.skip(1).join(' '))
+                .trim();
+            if (mode == 'snapcompact' && instructions.isNotEmpty) {
+              return '/compact snapcompact 不接受关注文本';
+            }
+            return await compactContext(
+              mode: mode,
+              instructions: instructions.isEmpty ? null : instructions,
+            );
           case 'goal':
             final rest = command.rest;
             if (rest.isEmpty) return await refreshGoal();

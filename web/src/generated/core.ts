@@ -582,7 +582,7 @@ keep_from: number,
 /**
  * 压缩前/后的启发式 token 估算(调试与 UI 展示用)。
  */
-pre_tokens: number, post_tokens: number, } | { "type": "todo-write", todos: Array<TodoItem>, } | { "type": "goal", op: GoalOp, } | { "type": "task", op: TaskOp, } | { "type": "command-run", 
+pre_tokens: number, post_tokens: number, method?: "remote" | "snapcompact" | "handoff" | "shake" | "soft", short_summary?: string, payload_id?: string, version?: number, } | { "type": "todo-write", todos: Array<TodoItem>, } | { "type": "goal", op: GoalOp, } | { "type": "task", op: TaskOp, } | { "type": "command-run",
 /**
  * 命令名(如 `goal`)。
  */
@@ -683,7 +683,7 @@ keep_from: number,
 /**
  * 压缩前/后的启发式 token 估算(调试与 UI 展示用)。
  */
-pre_tokens: number, post_tokens: number, } | { "type": "todo-write", todos: Array<TodoItem>, } | { "type": "goal", op: GoalOp, } | { "type": "task", op: TaskOp, } | { "type": "command-run", 
+pre_tokens: number, post_tokens: number, method?: "remote" | "snapcompact" | "handoff" | "shake" | "soft", short_summary?: string, payload_id?: string, version?: number, } | { "type": "todo-write", todos: Array<TodoItem>, } | { "type": "goal", op: GoalOp, } | { "type": "task", op: TaskOp, } | { "type": "command-run",
 /**
  * 命令名(如 `goal`)。
  */

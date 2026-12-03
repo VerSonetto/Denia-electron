@@ -77,6 +77,19 @@ export type TranscriptNode =
       firstTokenTime?: number
       /** assistant-message settle 的 epoch ms;decodeMs = settleTime - firstTokenTime。 */
       settleTime?: number
+      /**
+       * 当前尝试失败、正在等待下一次重试。
+       *
+       * 到达 retry-attempt 时清空该步已有的流式块:重试会从头生成,
+       * 保留旧块会让两次回答拼在一起。收到首个 token 增量或结算后清除。
+       */
+      retry?: {
+        /** 第几次重试(1 = 首次请求失败后的第一次重试)。 */
+        attempt: number
+        code: string
+        message: string
+        delayMs: number
+      }
     }
   | {
       kind: 'tool'
@@ -129,6 +142,8 @@ export type TranscriptNode =
       turn: number
       step: number
       summary: string
+      shortSummary?: string
+      method?: 'remote' | 'snapcompact' | 'handoff' | 'shake' | 'soft'
       replacesFrom: number
       replacesTo: number
       keepFrom: number
@@ -449,6 +464,7 @@ function isLateTurnActivity(event: SessionEnvelope): boolean {
     case 'tool-call':
     case 'tool-result':
     case 'tool-output-chunk':
+    case 'retry-attempt':
     case 'compaction-summary':
       return true
     default:
@@ -486,7 +502,22 @@ function staleTurnEndIndex(nodes: TranscriptNode[], event: SessionEnvelope): num
 function closeTailAssistant(nodes: TranscriptNode[]): TranscriptNode[] {
   const last = nodes[nodes.length - 1]
   if (last?.kind !== 'assistant' || !last.streaming) return nodes
-  return [...nodes.slice(0, -1), { ...last, streaming: false }]
+  return [...nodes.slice(0, -1), { ...last, streaming: false, retry: undefined }]
+}
+
+/** The persistent retry event → the inline notice carried by the assistant step. */
+function retryStateOf(event: Extract<SessionEnvelope, { type: 'retry-attempt' }>): {
+  attempt: number
+  code: string
+  message: string
+  delayMs: number
+} {
+  return {
+    attempt: event.attempt,
+    code: event.code,
+    message: event.message,
+    delayMs: event.delay_ms,
+  }
 }
 
 /**
@@ -514,6 +545,7 @@ export function foldEvents(events: SessionEnvelope[], parentSessionId?: string):
   const closeOpen = () => {
     if (open) {
       open.streaming = false
+      open.retry = undefined
       open = null
     }
   }
@@ -607,7 +639,32 @@ export function foldEvents(events: SessionEnvelope[], parentSessionId?: string):
         if (open.firstTokenTime === undefined && isTokenDeltaChunk(event.chunk)) {
           open.firstTokenTime = event.time
         }
+        if (isTokenDeltaChunk(event.chunk)) open.retry = undefined
         open.blocks = applyChunk(open.blocks, event.chunk, event.time)
+        break
+      }
+      case 'retry-attempt': {
+        // Same step, new attempt: the provider starts generating from scratch.
+        // Drop the partial blocks, otherwise the retry text lands after the
+        // abandoned prefix and reads as one duplicated answer.
+        if (!open || open.turn !== event.turn || open.step !== event.step) {
+          closeOpen()
+          open = {
+            kind: 'assistant',
+            turn: event.turn,
+            step: event.step,
+            blocks: [],
+            interrupted: false,
+            streaming: true,
+            stepStartTime: stepStarts.get(`${event.turn}:${event.step}`),
+            retry: retryStateOf(event),
+          }
+          nodes.push(open)
+        } else {
+          open.blocks = []
+          open.firstTokenTime = undefined
+          open.retry = retryStateOf(event)
+        }
         break
       }
       case 'assistant-message': {
@@ -618,6 +675,7 @@ export function foldEvents(events: SessionEnvelope[], parentSessionId?: string):
           open.interrupted = event.interrupted ?? false
           open.settleTime = event.time
           open.seq = event.seq
+          open.retry = undefined
           // 后端落盘的首 token 时间是权威事实;旧日志无此字段时回退
           // chunk 推断值。
           if (event.first_token_time !== undefined) open.firstTokenTime = event.first_token_time
@@ -723,6 +781,8 @@ export function foldEvents(events: SessionEnvelope[], parentSessionId?: string):
           turn: event.turn,
           step: event.step,
           summary: event.summary,
+          ...(event.short_summary ? { shortSummary: event.short_summary } : {}),
+          ...(event.method ? { method: event.method } : {}),
           replacesFrom: event.replaces_from,
           replacesTo: event.replaces_to,
           keepFrom: event.keep_from,
@@ -902,8 +962,12 @@ export function applyEnvelopes(
         last.turn === event.turn &&
         last.step === event.step
       ) {
-        if (acc.node.firstTokenTime === undefined && isTokenDeltaChunk(event.chunk)) {
-          acc.node = { ...acc.node, firstTokenTime: event.time }
+        if (isTokenDeltaChunk(event.chunk)) {
+          acc.node = {
+            ...acc.node,
+            retry: undefined,
+            ...(acc.node.firstTokenTime === undefined ? { firstTokenTime: event.time } : {}),
+          }
         }
         acc.blocks = applyChunk(acc.blocks, event.chunk, event.time)
         continue
@@ -917,7 +981,9 @@ export function applyEnvelopes(
         tail.turn === event.turn &&
         tail.step === event.step
       ) {
-        const node = isTokenDeltaChunk(event.chunk) ? { ...tail, firstTokenTime: tail.firstTokenTime ?? event.time } : tail
+        const node = isTokenDeltaChunk(event.chunk)
+          ? { ...tail, retry: undefined, firstTokenTime: tail.firstTokenTime ?? event.time }
+          : tail
         const blocks = applyChunk(node.blocks, event.chunk, event.time)
         acc = { node, blocks }
       } else {
@@ -1008,10 +1074,12 @@ function applyEnvelopeStep(
         last.turn === event.turn &&
         last.step === event.step
       ) {
-        const node =
-          last.firstTokenTime === undefined && isTokenDeltaChunk(event.chunk)
-            ? { ...last, firstTokenTime: event.time }
-            : last
+        const delta = isTokenDeltaChunk(event.chunk)
+        const node = {
+          ...last,
+          retry: delta ? undefined : last.retry,
+          ...(delta && last.firstTokenTime === undefined ? { firstTokenTime: event.time } : {}),
+        }
         return [
           ...nodes.slice(0, -1),
           { ...node, blocks: applyChunk(node.blocks, event.chunk, event.time) },
@@ -1028,6 +1096,35 @@ function applyEnvelopeStep(
       }
       if (isTokenDeltaChunk(event.chunk)) fresh.firstTokenTime = event.time
       return [...nodes, { ...fresh, blocks: applyChunk(fresh.blocks, event.chunk, event.time) }]
+    }
+    case 'retry-attempt': {
+      for (let index = nodes.length - 1; index >= 0; index -= 1) {
+        const node = nodes[index]
+        if (node.kind !== 'assistant') continue
+        if (node.turn !== event.turn || node.step !== event.step) break
+        const copy = nodes.slice()
+        copy[index] = {
+          ...node,
+          blocks: [],
+          firstTokenTime: undefined,
+          streaming: true,
+          retry: retryStateOf(event),
+        }
+        return copy
+      }
+      return [
+        ...nodes,
+        {
+          kind: 'assistant',
+          turn: event.turn,
+          step: event.step,
+          blocks: [],
+          interrupted: false,
+          streaming: true,
+          stepStartTime: incrementalStepStarts.get(`${event.turn}:${event.step}`),
+          retry: retryStateOf(event),
+        },
+      ]
     }
     case 'assistant-message': {
       const last = nodes[nodes.length - 1]
@@ -1117,6 +1214,8 @@ function applyEnvelopeStep(
           turn: event.turn,
           step: event.step,
           summary: event.summary,
+          ...(event.short_summary ? { shortSummary: event.short_summary } : {}),
+          ...(event.method ? { method: event.method } : {}),
           replacesFrom: event.replaces_from,
           replacesTo: event.replaces_to,
           keepFrom: event.keep_from,
@@ -1306,6 +1405,9 @@ export function groupToolNodes(nodes: TranscriptNode[]): Array<NodeRow | ToolGro
 function isProcessDisplayNode(node: TranscriptNode): boolean {
   if (node.kind === 'tool') return node.ask === undefined
   if (node.kind !== 'assistant') return false
+  // A retry notice must stay outside the folded work-steps row: it is the
+  // only visible explanation for why the assistant has produced nothing yet.
+  if (node.retry !== undefined) return false
   return assistantHasContent(node) && !node.blocks.some(
     (block) => block.kind === 'text' && block.text.trim().length > 0,
   )
@@ -1661,7 +1763,7 @@ function closedTurnRows(
 }
 
 export function assistantHasContent(node: Extract<TranscriptNode, { kind: 'assistant' }>): boolean {
-  return node.interrupted || node.blocks.some((block) =>
+  return node.interrupted || node.retry !== undefined || node.blocks.some((block) =>
     block.kind !== 'tool-call' && block.text.trim().length > 0)
 }
 

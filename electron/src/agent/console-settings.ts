@@ -7,12 +7,18 @@ import { loadSettings } from '../config.ts'
 import { isRecord } from '../core/util.ts'
 import { defaultCacheWarmingSettings, type CacheWarmingSettings, type CacheWarmingMode } from './cache-warm.ts'
 import { defaultMicrocompactSettings, type MicrocompactSettings } from './microcompact.ts'
+import {
+  parseCompactionSettings,
+  type CompactionSettings,
+} from './compaction/settings.ts'
 
 export interface ConsoleCacheSettings {
   cacheWarming: CacheWarmingSettings
   microcompact: MicrocompactSettings
   /** Summarization threshold as a fraction of the context window. */
   compactionRatio: number
+  /** Full compaction policy (method order, token budgets, remote endpoint). */
+  compaction: CompactionSettings
 }
 
 function count(value: unknown, fallback: number): number {
@@ -43,6 +49,7 @@ export function loadConsoleCacheSettings(home: string): ConsoleCacheSettings {
     : micro.tools
   return {
     compactionRatio: ratio(rawCompaction.compactRatio, 0.9),
+    compaction: parseCompactionSettings(rawCompaction),
     cacheWarming: {
       mode: warmingMode(section.cacheWarming, warming.mode),
       ttlSeconds: count(section.cacheWarmTtlSeconds, warming.ttlSeconds),

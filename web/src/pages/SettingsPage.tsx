@@ -76,6 +76,14 @@ function compactionPercentOf(value: unknown): number {
   return normalizeCompactionPercent((value as Record<string, unknown>).compactRatio)
 }
 
+function compactionKeepTokensOf(value: unknown): string {
+  if (typeof value !== 'object' || value === null) return '20000'
+  const raw = (value as Record<string, unknown>).keepRecentTokens
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+    ? String(Math.floor(raw))
+    : '20000'
+}
+
 function tabIcon(tab: SettingsTab, size = 16) {
   switch (tab) {
     case 'subagents':
@@ -244,6 +252,8 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
     useState<ConversationFoldMode>('standard')
   const [compactionPercent, setCompactionPercent] = useState('90')
   const [savedCompactionPercent, setSavedCompactionPercent] = useState('90')
+  const [compactionKeepTokens, setCompactionKeepTokens] = useState('20000')
+  const [savedCompactionKeepTokens, setSavedCompactionKeepTokens] = useState('20000')
   const [consoleValue, setConsoleValue] = useState<Record<string, unknown>>({})
   const [consoleRevision, setConsoleRevision] = useState(0)
   const [promptText, setPromptText] = useState('')
@@ -299,6 +309,9 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
         const percent = String(compactionPercentOf(console.value.compaction))
         setCompactionPercent(percent)
         setSavedCompactionPercent(percent)
+        const keepTokens = compactionKeepTokensOf(console.value.compaction)
+        setCompactionKeepTokens(keepTokens)
+        setSavedCompactionKeepTokens(keepTokens)
         setConsoleRevision(console.revision)
       }
 
@@ -404,6 +417,27 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
     setConversationFoldModeState(next)
     setConversationFoldMode(next)
     void saveGeneral({ conversationFoldMode: next }, t('conversationFoldSaved'))
+  }
+
+  /** 最近历史保留预算:压缩时最多原样保留多少 token。 */
+  const saveCompactionKeepTokens = async (): Promise<void> => {
+    const tokens = Number(compactionKeepTokens)
+    if (!Number.isInteger(tokens) || tokens < 1_000 || tokens > 500_000) {
+      notify('err', t('compactionKeepInvalid'))
+      return
+    }
+    const current =
+      typeof consoleValue.compaction === 'object' && consoleValue.compaction !== null
+        ? (consoleValue.compaction as Record<string, unknown>)
+        : {}
+    const saved = await saveGeneral(
+      { compaction: { ...current, keepRecentTokens: tokens } },
+      t('compactionKeepSaved'),
+    )
+    if (saved) {
+      setCompactionKeepTokens(String(tokens))
+      setSavedCompactionKeepTokens(String(tokens))
+    }
   }
 
   /** 上下文压缩阈值:校验后写 console.compaction.compactRatio,下一轮生效。 */
@@ -660,6 +694,34 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
                           small
                           disabled={saving || compactionPercent === savedCompactionPercent}
                           onClick={() => void saveCompactionThreshold()}
+                        >
+                          {t('save')}
+                        </SetmBtn>
+                      </div>
+                    </div>
+
+                    <div className="setm-general-row">
+                      <div className="setm-general-copy">
+                        <div className="setm-general-title">{t('compactionKeepTitle')}</div>
+                        <p className="setm-general-hint">{t('compactionKeepHint')}</p>
+                      </div>
+                      <div className="setm-general-control setm-general-threshold">
+                        <input
+                          className="setm-input mono"
+                          type="text"
+                          inputMode="numeric"
+                          value={compactionKeepTokens}
+                          aria-label={t('compactionKeepLabel')}
+                          onChange={(event) => setCompactionKeepTokens(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') void saveCompactionKeepTokens()
+                          }}
+                        />
+                        <span className="setm-general-unit">tok</span>
+                        <SetmBtn
+                          small
+                          disabled={saving || compactionKeepTokens === savedCompactionKeepTokens}
+                          onClick={() => void saveCompactionKeepTokens()}
                         >
                           {t('save')}
                         </SetmBtn>

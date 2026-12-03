@@ -55,6 +55,21 @@ export function toOpenAiMessages(
     out.push({ role: 'system', content: system })
   }
   for (const message of messages) {
+    if (message.role === 'user' && message.parts && message.parts.length > 0) {
+      const parts: unknown[] = []
+      for (const part of message.parts) {
+        if (part.type === 'text') {
+          if (part.text) parts.push({ type: 'text', text: part.text })
+        } else {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${part.image.mime};base64,${part.image.data}` },
+          })
+        }
+      }
+      out.push({ role: 'user', content: parts })
+      continue
+    }
     if (message.role === 'user' && message.images && message.images.length > 0) {
       const parts: unknown[] = []
       if (message.content) parts.push({ type: 'text', text: message.content })

@@ -34,6 +34,20 @@ export interface GatewayPlan {
     cacheReadTokens?: number
     reasoningTokens?: number
   }
+  /**
+   * Failure injection for retry tests.
+   *
+   * `status` replies with an HTTP error before any SSE frame (the adapter's
+   * non-2xx path); `dropAfterText` writes one content delta and then destroys
+   * the socket, modelling a stream that dies mid-answer.
+   */
+  fail?: {
+    status?: number
+    body?: string
+    code?: string
+    retryAfter?: string
+    dropAfterText?: string
+  }
 }
 
 export interface MockGateway {
@@ -68,6 +82,22 @@ export async function startMockGateway(
       }
       requests.push(body)
       const plan = respond(body)
+      if (plan.fail?.status !== undefined) {
+        const headers: Record<string, string> = { 'content-type': 'application/json' }
+        if (plan.fail.retryAfter !== undefined) headers['retry-after'] = plan.fail.retryAfter
+        res.writeHead(plan.fail.status, headers)
+        res.end(
+          plan.fail.body ??
+            JSON.stringify({
+              error: {
+                message: 'injected failure',
+                type: 'server_error',
+                code: plan.fail.code ?? 'server_error',
+              },
+            }),
+        )
+        return
+      }
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',
@@ -77,6 +107,11 @@ export async function startMockGateway(
         res.write(`data: ${JSON.stringify(payload)}\n\n`)
       }
       write({ choices: [{ index: 0, delta: { role: 'assistant' } }] })
+      if (plan.fail?.dropAfterText !== undefined) {
+        write({ choices: [{ index: 0, delta: { content: plan.fail.dropAfterText } }] })
+        res.write('', () => res.destroy())
+        return
+      }
       if (plan.text) {
         write({ choices: [{ index: 0, delta: { content: plan.text } }] })
       }
