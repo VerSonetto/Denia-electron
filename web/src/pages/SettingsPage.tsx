@@ -1,8 +1,10 @@
 import { SubagentSettings } from '../components/settings/SubagentSettings'
+import { DesktopPetSettings } from '../components/settings/DesktopPetSettings'
+import { NotificationSoundSettings } from '../components/settings/NotificationSoundSettings'
 import { MessagingSettings } from '../components/settings/MessagingSettings'
-import { RuntimeSettings } from '../components/settings/RuntimeSettings'
 import { RemoteAccessSettings } from '../components/settings/RemoteAccessSettings'
 import { MemorySettings } from '../components/settings/MemorySettings'
+import { KnowledgeSettings } from '../components/settings/KnowledgeSettings'
 import { SetmActions, SetmBtn, SetmCard, SetmTiles } from '../components/settings/setm'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from '../api'
@@ -16,7 +18,7 @@ import {
   IconChevron,
   IconUpdate,
 } from '../components/icons'
-import { IconSettingsGeneral, IconSettingsAgents, IconSettingsPresets, IconSettingsPrompt, IconSettingsModels, IconSettingsMemory, IconSettingsChannels, IconSettingsRuntime, IconSettingsAppearance, IconSettingsRemote, IconSettingsUsage } from '../components/SettingsIcons'
+import { IconSettingsGeneral, IconSettingsAgents, IconSettingsPresets, IconSettingsPrompt, IconSettingsModels, IconSettingsMemory, IconSettingsKnowledge, IconSettingsChannels, IconSettingsAppearance, IconSettingsRemote, IconSettingsUsage } from '../components/SettingsIcons'
 import { LlmPanel } from '../components/llm/LlmPanel'
 import { AgentPresetSettings } from '../components/settings/AgentPresetSettings'
 import { normalizePermissionChoice, type PermissionChoice } from '../types'
@@ -76,8 +78,6 @@ function compactionPercentOf(value: unknown): number {
 
 function tabIcon(tab: SettingsTab, size = 16) {
   switch (tab) {
-    case 'runtime':
-      return <IconSettingsRuntime size={size} />
     case 'subagents':
       return <IconSettingsAgents size={size} />
     case 'general':
@@ -92,6 +92,8 @@ function tabIcon(tab: SettingsTab, size = 16) {
       return <IconSettingsUsage size={size} />
     case 'memory':
       return <IconSettingsMemory size={size} />
+    case 'knowledge':
+      return <IconSettingsKnowledge size={size} />
     case 'channels':
       return <IconSettingsChannels size={size} />
     case 'remote':
@@ -103,8 +105,6 @@ function tabIcon(tab: SettingsTab, size = 16) {
 
 function tabLabel(tab: SettingsTab): string {
   switch (tab) {
-    case 'runtime':
-      return t('runtimeSettings')
     case 'subagents':
       return t('subagentsTab')
     case 'general':
@@ -119,6 +119,8 @@ function tabLabel(tab: SettingsTab): string {
       return t('usagePageTitle')
     case 'memory':
       return t('memoryTab')
+    case 'knowledge':
+      return t('knowledgeTab')
     case 'channels':
       return t('channelsTab')
     case 'remote':
@@ -130,8 +132,6 @@ function tabLabel(tab: SettingsTab): string {
 
 function tabNavDesc(tab: SettingsTab): string {
   switch (tab) {
-    case 'runtime':
-      return t('runtimeSettingsHint')
     case 'subagents':
       return t('subagentsTabDesc')
     case 'general':
@@ -146,6 +146,8 @@ function tabNavDesc(tab: SettingsTab): string {
       return t('usageTabDesc')
     case 'memory':
       return t('memoryTabDesc')
+    case 'knowledge':
+      return t('knowledgeTabDesc')
     case 'channels':
       return t('channelsTabDesc')
     case 'remote':
@@ -157,8 +159,6 @@ function tabNavDesc(tab: SettingsTab): string {
 
 function paneTitle(tab: SettingsTab): string {
   switch (tab) {
-    case 'runtime':
-      return t('runtimeSettings')
     case 'subagents':
       return t('subagentsPaneTitle')
     case 'general':
@@ -173,6 +173,8 @@ function paneTitle(tab: SettingsTab): string {
       return t('usagePageTitle')
     case 'memory':
       return t('memoryPaneTitle')
+    case 'knowledge':
+      return t('knowledgePaneTitle')
     case 'channels':
       return t('channelsPaneTitle')
     case 'remote':
@@ -184,8 +186,6 @@ function paneTitle(tab: SettingsTab): string {
 
 function paneDesc(tab: SettingsTab): string {
   switch (tab) {
-    case 'runtime':
-      return t('runtimeSettingsHint')
     case 'subagents':
       return t('subagentsPaneDesc')
     case 'general':
@@ -200,6 +200,8 @@ function paneDesc(tab: SettingsTab): string {
       return t('usagePageDescription')
     case 'memory':
       return t('memoryPaneDesc')
+    case 'knowledge':
+      return t('knowledgePaneDesc')
     case 'channels':
       return t('channelsPaneDesc')
     case 'remote':
@@ -225,11 +227,13 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
   const [loading, setLoading] = useState(true)
   /** 是否已完成过首拉:决定重拉时要不要重新亮骨架屏。 */
   const loadedOnceRef = useRef(false)
+  const panelBodyRef = useRef<HTMLDivElement | null>(null)
   const [saving, setSaving] = useState(false)
   // 窄屏:标签栏与面板是两屏,先选分类再进面板(横向滚动条里塞 9 个
   // 148px 的标签,手机上既看不全也点不准)。
   const isMobile = useIsMobile()
   const [mobilePaneOpen, setMobilePaneOpen] = useState(false)
+  const [appearanceSaving, setAppearanceSaving] = useState(false)
 
   const [theme, setTheme] = useState('system')
   const [locale, setLocaleState] = useState('zh')
@@ -316,22 +320,42 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
     })
   }, [load])
 
-  const saveConsole = async () => {
-    setSaving(true)
+  useEffect(() => {
+    panelBodyRef.current?.scrollTo({ top: 0 })
+  }, [tab])
+
+  /** 外观偏好选中即写入,不再用一个与桌宠切换混在一起的保存按钮。 */
+  const saveAppearance = async (
+    patch: { theme?: string; locale?: string },
+    rollback: () => void,
+  ): Promise<void> => {
+    setAppearanceSaving(true)
     try {
-      const view = await api.replaceNamespace(
-        CONSOLE_NS,
-        { ...consoleValue, theme, locale },
-        consoleRevision,
-      )
-      setConsoleRevision((view as { revision: number }).revision)
-      notify('ok', t('settingsSaved'))
+      const next = { ...consoleValue, theme: patch.theme ?? theme, locale: patch.locale ?? locale }
+      const view = await api.replaceNamespace(CONSOLE_NS, next, consoleRevision)
+      setConsoleRevision(view.revision)
+      setConsoleValue(next)
     } catch (error) {
+      rollback()
       notify('err', error instanceof Error ? error.message : String(error))
       void load()
     } finally {
-      setSaving(false)
+      setAppearanceSaving(false)
     }
+  }
+
+  const changeTheme = (next: string): void => {
+    if (next === theme || appearanceSaving) return
+    const previous = theme
+    setTheme(next)
+    void saveAppearance({ theme: next }, () => setTheme(previous))
+  }
+
+  const changeLocale = (next: string): void => {
+    if (next === locale || appearanceSaving) return
+    const previous = locale
+    setLocaleState(next)
+    void saveAppearance({ locale: next }, () => setLocaleState(previous))
   }
 
   /** 通用设置项:整份 console 命名空间替换,写成功后才更新本地快照。 */
@@ -349,7 +373,7 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
         ...patch,
       }
       const view = await api.replaceNamespace(CONSOLE_NS, next, consoleRevision)
-      setConsoleRevision((view as { revision: number }).revision)
+      setConsoleRevision(view.revision)
       setConsoleValue(next)
       notify('ok', message)
       return true
@@ -553,7 +577,7 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
               </div>
             </header>
 
-          <div className="setm-panel-body">
+          <div className="setm-panel-body" ref={panelBodyRef}>
             {loading ? (
               <div className="setm-loading">
                 <span className="setm-loading-dot" />
@@ -561,7 +585,6 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
               </div>
             ) : (
               <>
-                {tab === 'runtime' && <RuntimeSettings />}
                 {tab === 'subagents' && <SubagentSettings notify={notify} />}
                 {tab === 'general' && (
                   <div className="setm-general">
@@ -642,6 +665,10 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
                         </SetmBtn>
                       </div>
                     </div>
+
+                    {window.deniaDesktop?.notifications && (
+                      <NotificationSoundSettings notifications={window.deniaDesktop.notifications} />
+                    )}
                   </div>
                 )}
 
@@ -724,40 +751,61 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
 
                 {tab === 'memory' && <MemorySettings />}
 
+                {tab === 'knowledge' && <KnowledgeSettings notify={notify} />}
+
                 {tab === 'channels' && <MessagingSettings notify={notify} />}
 
                 {tab === 'remote' && <RemoteAccessSettings />}
 
                 {tab === 'appearance' && (
-                  <section className="setm-section setm-appearance">
-                    <div className="setm-field-block">
-                      <div className="setm-field-label">{t('themeLabel')}</div>
-                      <SetmTiles
-                        value={theme}
-                        options={[
-                          { id: 'system', label: t('themeSystem') },
-                          { id: 'light', label: t('themeLight') },
-                          { id: 'dark', label: t('themeDark') },
-                        ]}
-                        onChange={setTheme}
-                      />
-                    </div>
-                    <div className="setm-field-block">
-                      <div className="setm-field-label">{t('languageLabel')}</div>
-                      <SetmTiles
-                        value={locale}
-                        options={[
-                          { id: 'zh', label: '中文' },
-                          { id: 'en', label: 'English' },
-                        ]}
-                        onChange={setLocaleState}
-                      />
-                    </div>
-                    <SetmActions>
-                      <SetmBtn disabled={saving} onClick={() => void saveConsole()}>
-                        {t('save')}
-                      </SetmBtn>
-                    </SetmActions>
+                  <section className="setm-appearance">
+                    <section className="setm-appearance-card" aria-labelledby="setm-interface-title">
+                      <header className="setm-appearance-head">
+                        <div>
+                          <h3 id="setm-interface-title">{t('appearanceInterfaceTitle')}</h3>
+                          <p>{t('appearanceInterfaceHint')}</p>
+                        </div>
+                        {appearanceSaving && (
+                          <span className="setm-appearance-status" role="status">
+                            {t('appearanceSaving')}
+                          </span>
+                        )}
+                      </header>
+                      <div className="setm-appearance-rows">
+                        <div className="setm-appearance-row">
+                          <div className="setm-appearance-row-copy">
+                            <span className="setm-general-title">{t('themeLabel')}</span>
+                            <p className="setm-general-hint">{t('themeHint')}</p>
+                          </div>
+                          <SetmTiles
+                            value={theme}
+                            disabled={appearanceSaving}
+                            options={[
+                              { id: 'system', label: t('themeSystem') },
+                              { id: 'light', label: t('themeLight') },
+                              { id: 'dark', label: t('themeDark') },
+                            ]}
+                            onChange={changeTheme}
+                          />
+                        </div>
+                        <div className="setm-appearance-row">
+                          <div className="setm-appearance-row-copy">
+                            <span className="setm-general-title">{t('languageLabel')}</span>
+                            <p className="setm-general-hint">{t('languageHint')}</p>
+                          </div>
+                          <SetmTiles
+                            value={locale}
+                            disabled={appearanceSaving}
+                            options={[
+                              { id: 'zh', label: '中文' },
+                              { id: 'en', label: 'English' },
+                            ]}
+                            onChange={changeLocale}
+                          />
+                        </div>
+                      </div>
+                    </section>
+                    {window.deniaDesktop?.pet && <DesktopPetSettings pet={window.deniaDesktop.pet} />}
                   </section>
                 )}
               </>

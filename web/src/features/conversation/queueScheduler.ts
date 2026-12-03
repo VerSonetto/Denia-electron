@@ -146,6 +146,7 @@ async function sendStoredMessage(sessionId: string, message: QueuedMessage): Pro
     images: images.map(({ name, mime, data }) => ({ name, mime, data })),
     files: attachments.map((attachment) => attachment.path),
     quoted: quotes.map(({ title, text }) => ({ title, text })),
+    knowledgeBaseIds: (message.knowledge ?? []).map((entry) => entry.id),
     source: message.mode === 'interject' ? 'interject' : 'queue',
   })
 }

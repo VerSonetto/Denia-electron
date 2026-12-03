@@ -33,12 +33,13 @@ await build({
 // The frameless window's preload must be CommonJS: sandboxed preloads do not
 // support ESM, and package.json sets "type": "module", hence the .cjs suffix.
 await build({
-  entryPoints: ['src/preload.ts'],
+  entryPoints: ['src/preload.ts', 'src/pet-preload.ts'],
   bundle: true,
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  outfile: 'dist/preload.cjs',
+  outdir: 'dist',
+  outExtension: { '.js': '.cjs' },
   external: ['electron'],
   logLevel: 'info',
 })

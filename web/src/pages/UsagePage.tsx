@@ -8,12 +8,14 @@ import {
   axisLabelIndexes,
   barShare,
   cacheHitText,
+  chartBucketSize,
   chartCeiling,
   chartPoints,
   formatCount,
   formatTokens,
   fullDateText,
   heatmapColumns,
+  modelLabel,
   monthLabels,
   sessionLabel,
   shareText,
@@ -22,6 +24,23 @@ import {
   usageSegments,
 } from '../usage'
 import styles from './UsagePage.module.css'
+
+/**
+ * 页面级快照缓存。
+ *
+ * 切换设置分类会卸载这一页,再回来时没必要从空骨架重来;同一区间也已经在
+ * 服务端折叠过一遍。先渲染上次的结果,再静默刷新,是"看起来快"和"数据不旧"
+ * 之间最稳的折中。
+ */
+const snapshotCache = new Map<UsageRange, UsageSnapshot>()
+
+/** 页头时间戳:只给到分钟,避免每次刷新都跳秒。 */
+function updatedAtText(at: number, locale: string): string {
+  return new Intl.DateTimeFormat(locale.startsWith('zh') ? 'zh-CN' : 'en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(at))
+}
 
 /**
  * 用量统计页。
@@ -44,23 +63,29 @@ export default function UsagePage({ onBack, embedded = false }: {
 }) {
   const locale = getLocale()
   const [range, setRange] = useState<UsageRange>('30d')
-  const [snapshot, setSnapshot] = useState<UsageSnapshot | null>(null)
+  const [snapshot, setSnapshot] = useState<UsageSnapshot | null>(
+    () => snapshotCache.get('30d') ?? null,
+  )
   const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !snapshotCache.has('30d'))
   const [refreshing, setRefreshing] = useState(false)
   const titleRef = useRef<HTMLHeadingElement>(null)
   /** 只接受最后一次请求的结果:切区间很快时,慢的旧响应不能覆盖新的。 */
   const requestRef = useRef(0)
 
-  const load = useCallback((next: UsageRange, mode: 'first' | 'switch' | 'refresh') => {
+  const load = useCallback((
+    next: UsageRange,
+    mode: 'first' | 'background' | 'refresh',
+  ) => {
     requestRef.current += 1
     const ticket = requestRef.current
     if (mode === 'first') setLoading(true)
-    else setRefreshing(true)
+    if (mode === 'refresh') setRefreshing(true)
     api
-      .getUsage(next)
+      .getUsage(next, mode === 'refresh')
       .then((data) => {
         if (requestRef.current !== ticket) return
+        snapshotCache.set(next, data)
         setSnapshot(data)
         setError(null)
       })
@@ -70,8 +95,8 @@ export default function UsagePage({ onBack, embedded = false }: {
       })
       .finally(() => {
         if (requestRef.current !== ticket) return
-        setLoading(false)
-        setRefreshing(false)
+        if (mode === 'first') setLoading(false)
+        if (mode === 'refresh') setRefreshing(false)
       })
   }, [])
 
@@ -80,14 +105,29 @@ export default function UsagePage({ onBack, embedded = false }: {
   }, [embedded])
 
   useEffect(() => {
-    load(range, snapshot === null ? 'first' : 'switch')
-    // `snapshot` 只用来判断首屏;把它列进依赖会让每次响应都重新请求一轮。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const cached = snapshotCache.get(range)
+    load(range, cached === undefined ? 'first' : 'background')
   }, [range, load])
+
+  /** 切区间时立刻决定显示缓存还是骨架,避免旧区间数据顶着新标签闪一下。 */
+  const selectRange = (next: UsageRange): void => {
+    if (next === range) return
+    const cached = snapshotCache.get(next)
+    setRange(next)
+    setSnapshot(cached ?? null)
+    setError(null)
+    setLoading(cached === undefined)
+  }
 
   const ranges: UsageRange[] = snapshot?.ranges ?? [range]
 
-  const rangeTabs = (
+  const rangeTabs = snapshot === null ? (
+    <div className={styles.tabsSkeleton} aria-hidden>
+      {[0, 1, 2, 3].map((index) => (
+        <span key={index} className={styles.tabSkeleton} />
+      ))}
+    </div>
+  ) : (
     <div className={styles.tabs} role="tablist" aria-label={t('usageRangeTitle')}>
       {ranges.map((option) => (
         <button
@@ -96,7 +136,7 @@ export default function UsagePage({ onBack, embedded = false }: {
           role="tab"
           aria-selected={range === option}
           className={styles.tab}
-          onClick={() => setRange(option)}
+          onClick={() => selectRange(option)}
         >
           {t(USAGE_RANGE_LABELS[option] as Parameters<typeof t>[0])}
         </button>
@@ -110,6 +150,7 @@ export default function UsagePage({ onBack, embedded = false }: {
       data-embedded={embedded || undefined}
       aria-labelledby={embedded ? undefined : 'usage-page-title'}
       aria-label={embedded ? t('usagePageTitle') : undefined}
+      aria-busy={loading || refreshing}
     >
       <div className={styles.content}>
         <header className={styles.header}>
@@ -124,15 +165,27 @@ export default function UsagePage({ onBack, embedded = false }: {
                 </button>
               )
             )}
-            <button
-              type="button"
-              className={styles.refresh}
-              onClick={() => load(range, 'refresh')}
-              disabled={refreshing}
-            >
-              <IconRefresh size={14} />
-              <span>{refreshing ? t('usageRefreshing') : t('usageRefresh')}</span>
-            </button>
+            <div className={styles.headerActions}>
+              {snapshot !== null && (
+                <span className={styles.updated}>
+                  {t('usageUpdatedAt', {
+                    time: updatedAtText(snapshot.generatedAt, locale),
+                  })}
+                </span>
+              )}
+              <button
+                type="button"
+                className={styles.refresh}
+                onClick={() => load(range, 'refresh')}
+                disabled={refreshing}
+              >
+                <IconRefresh
+                  size={14}
+                  className={refreshing ? styles.spinning : undefined}
+                />
+                <span>{refreshing ? t('usageRefreshing') : t('usageRefresh')}</span>
+              </button>
+            </div>
           </div>
           {!embedded && (
             <>
@@ -152,10 +205,7 @@ export default function UsagePage({ onBack, embedded = false }: {
         </header>
 
         {loading && snapshot === null ? (
-          <div className={styles.loading} role="status">
-            <span className={styles.loadingDot} />
-            <p>{t('usageLoading')}</p>
-          </div>
+          <UsageSkeleton range={range} />
         ) : error !== null && snapshot === null ? (
           <div className={styles.error} role="alert">
             <p>{error}</p>
@@ -170,7 +220,7 @@ export default function UsagePage({ onBack, embedded = false }: {
                 {error}
               </p>
             )}
-            <LifetimeStrip snapshot={snapshot} />
+            <LifetimeStrip snapshot={snapshot} locale={locale} />
             <Heatmap snapshot={snapshot} locale={locale} />
             <section className={styles.block} aria-label={t('usageRangeTitle')}>
               {!embedded && (
@@ -180,7 +230,11 @@ export default function UsagePage({ onBack, embedded = false }: {
                 </div>
               )}
               <RangeOverview snapshot={snapshot} />
-              <DailyTrend snapshot={snapshot} locale={locale} />
+              {snapshot.days.length <= 1 ? (
+                <DayFocus snapshot={snapshot} locale={locale} />
+              ) : (
+                <DailyTrend snapshot={snapshot} locale={locale} />
+              )}
               <div className={styles.columns}>
                 <ModelRanking snapshot={snapshot} />
                 <SessionRanking snapshot={snapshot} locale={locale} />
@@ -193,31 +247,136 @@ export default function UsagePage({ onBack, embedded = false }: {
   )
 }
 
+/** 首屏骨架:结构与真实内容一一对应,数据到达时不会跳版。 */
+function UsageSkeleton({ range }: { range: UsageRange }) {
+  return (
+    <div className={styles.skeleton} role="status" aria-label={t('loading')}>
+      <div className={styles.skSectionHead} aria-hidden>
+        <span className={`${styles.skBlock} ${styles.skTitle}`} />
+        <span className={`${styles.skBlock} ${styles.skHint}`} />
+      </div>
+      <div className={styles.skeletonStrip} aria-hidden>
+        {[0, 1, 2, 3].map((index) => (
+          <span key={index} className={styles.skStat}>
+            <i className={`${styles.skBlock} ${styles.skStatValue}`} />
+            <i className={`${styles.skBlock} ${styles.skStatLabel}`} />
+          </span>
+        ))}
+      </div>
+      <div className={`${styles.skPanel} ${styles.skHeatPanel}`} aria-hidden>
+        <div className={styles.skPanelHead}>
+          <span className={`${styles.skBlock} ${styles.skTitle}`} />
+          <span className={`${styles.skBlock} ${styles.skLegend}`} />
+        </div>
+        <div className={styles.skHeatmap}>
+          {Array.from({ length: 371 }, (_, index) => (
+            <span key={index} className={styles.skHeatCell} />
+          ))}
+        </div>
+      </div>
+      <div className={styles.skPanel} aria-hidden>
+        <div className={styles.skPanelHead}>
+          <span className={`${styles.skBlock} ${styles.skTitle}`} />
+          <span className={`${styles.skBlock} ${styles.skHint}`} />
+        </div>
+        <div className={styles.skOverview}>
+          <span className={`${styles.skBlock} ${styles.skTotal}`} />
+          <div className={styles.skMeta}>
+            {[0, 1, 2, 3].map((index) => (
+              <span key={index} className={`${styles.skBlock} ${styles.skMetaItem}`} />
+            ))}
+          </div>
+          <span className={`${styles.skBlock} ${styles.skBar}`} />
+          <span className={`${styles.skBlock} ${styles.skFacts}`} />
+        </div>
+      </div>
+      <div className={styles.skPanel} aria-hidden>
+        <div className={styles.skPanelHead}>
+          <span className={`${styles.skBlock} ${styles.skTitle}`} />
+          <span className={`${styles.skBlock} ${styles.skHint}`} />
+        </div>
+        {range === 'today' ? (
+          <div className={styles.skDayFocus}>
+            <span className={`${styles.skBlock} ${styles.skCompareBar}`} style={{ width: '88%' }} />
+            <span className={`${styles.skBlock} ${styles.skCompareBar}`} style={{ width: '46%' }} />
+            <span className={`${styles.skBlock} ${styles.skHint}`} />
+          </div>
+        ) : (
+          <div className={styles.skChart}>
+            {Array.from({ length: 24 }, (_, index) => (
+              <span
+                key={index}
+                className={styles.skBarColumn}
+                style={{ height: `${18 + ((index * 37) % 68)}%` }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+      <div className={styles.skeletonColumns} aria-hidden>
+        {[0, 1].map((panel) => (
+          <div key={panel} className={styles.skPanel}>
+            <div className={styles.skPanelHead}>
+              <span className={`${styles.skBlock} ${styles.skTitle}`} />
+            </div>
+            <div className={styles.skRankList}>
+              {[0, 1, 2, 3, 4].map((row) => (
+                <span key={row} className={`${styles.skBlock} ${styles.skRankRow}`} />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 /** 全量刻度条:不随区间变化,回答"一共多少、多久、最忙哪天"。 */
-function LifetimeStrip({ snapshot }: { snapshot: UsageSnapshot }) {
+function LifetimeStrip({ snapshot, locale }: { snapshot: UsageSnapshot; locale: string }) {
   const life = snapshot.lifetime
   const items = [
-    { key: 'total', label: t('usageLifetimeTotal'), value: formatTokens(life.totalTokens) },
-    { key: 'peak', label: t('usagePeakDay'), value: formatTokens(life.peakDayTokens) },
+    {
+      key: 'total',
+      label: t('usageLifetimeTotal'),
+      value: formatTokens(life.totalTokens),
+      meta: '',
+    },
+    {
+      key: 'peak',
+      label: t('usagePeakDay'),
+      value: formatTokens(life.peakDayTokens),
+      meta: life.peakDay === null ? '' : shortDateText(life.peakDay, locale),
+    },
     {
       key: 'active',
       label: t('usageActiveDays'),
       value: formatCount(life.activeDays),
+      meta: t('usageCurrentStreak', { n: formatCount(life.currentStreakDays) }),
     },
     {
       key: 'streak',
       label: t('usageLongestStreak'),
       value: t('usageDaysUnit', { n: formatCount(life.longestStreakDays) }),
+      meta: '',
     },
   ]
   return (
-    <section className={styles.strip} aria-label={t('usageLifetimeTitle')}>
-      {items.map((item) => (
-        <div key={item.key} className={styles.stripCell}>
-          <span className={styles.stripValue}>{item.value}</span>
-          <span className={styles.stripLabel}>{item.label}</span>
+    <section className={styles.lifetime} aria-label={t('usageLifetimeTitle')}>
+      <div className={styles.sectionHead}>
+        <div>
+          <h2>{t('usageLifetimeTitle')}</h2>
+          <p>{t('usageLifetimeHint')}</p>
         </div>
-      ))}
+      </div>
+      <div className={styles.strip}>
+        {items.map((item) => (
+          <div key={item.key} className={styles.stripCell} data-key={item.key}>
+            <span className={styles.stripValue}>{item.value}</span>
+            <span className={styles.stripLabel}>{item.label}</span>
+            {item.meta !== '' && <span className={styles.stripMeta}>{item.meta}</span>}
+          </div>
+        ))}
+      </div>
     </section>
   )
 }
@@ -226,12 +385,26 @@ function LifetimeStrip({ snapshot }: { snapshot: UsageSnapshot }) {
 function Heatmap({ snapshot, locale }: { snapshot: UsageSnapshot; locale: string }) {
   const columns = useMemo(() => heatmapColumns(snapshot.heatmap), [snapshot.heatmap])
   const labels = useMemo(() => monthLabels(columns, locale), [columns, locale])
+  const activeDays = useMemo(() => {
+    let count = 0
+    for (const column of columns) {
+      for (const cell of column.cells) {
+        if (cell !== null && cell.totalTokens > 0) count += 1
+      }
+    }
+    return count
+  }, [columns])
   const peak = snapshot.heatmap.maxTokens
 
   return (
     <section className={styles.block} aria-label={t('usageHeatmapTitle')}>
       <div className={styles.blockHead}>
-        <h2>{t('usageHeatmapTitle')}</h2>
+        <div>
+          <h2>{t('usageHeatmapTitle')}</h2>
+          <p className={styles.blockHint}>
+            {t('usageHeatmapHint', { days: formatCount(activeDays) })}
+          </p>
+        </div>
         <div className={styles.legend} aria-hidden>
           <span>{t('usageLess')}</span>
           {[0, 1, 2, 3, 4].map((level) => (
@@ -304,6 +477,10 @@ function RangeOverview({ snapshot }: { snapshot: UsageSnapshot }) {
   const total = totalTokensOf(summary)
   const segments = usageSegments(summary)
   const hit = cacheHitText(summary)
+  const singleDay = snapshot.days.length <= 1
+  const average = snapshot.days.length > 0 ? total / snapshot.days.length : 0
+  const perRequest = summary.requests > 0 ? total / summary.requests : 0
+  const rangeLabel = t(USAGE_RANGE_LABELS[snapshot.range] as Parameters<typeof t>[0])
   const facts = [
     { key: 'input', label: t('turnUsageInputUncached'), tokens: summary.inputTokens },
     { key: 'cache', label: t('cacheReadTokens'), tokens: summary.cacheReadTokens },
@@ -313,9 +490,25 @@ function RangeOverview({ snapshot }: { snapshot: UsageSnapshot }) {
   return (
     <div className={styles.overview}>
       <div className={styles.overviewHead}>
-        <div>
-          <span className={styles.overviewLabel}>{t('usageWindowTotal')}</span>
+        <div className={styles.overviewMain}>
+          <div className={styles.overviewLabelRow}>
+            <span className={styles.rangeChip}>{rangeLabel}</span>
+            <span className={styles.overviewLabel}>{t('usageWindowTotal')}</span>
+          </div>
           <p className={styles.overviewTotal}>{formatTokens(total)}</p>
+          {singleDay ? (
+            total > 0 && snapshot.lifetime.totalTokens > 0 ? (
+              <p className={styles.overviewSub}>
+                {t('usageTodayShare', {
+                  share: shareText(total / snapshot.lifetime.totalTokens),
+                })}
+              </p>
+            ) : null
+          ) : (
+            <p className={styles.overviewSub}>
+              {t('usageDailyAverage')} <strong>{formatTokens(average)}</strong>
+            </p>
+          )}
         </div>
         <dl className={styles.overviewMeta}>
           <div>
@@ -340,35 +533,90 @@ function RangeOverview({ snapshot }: { snapshot: UsageSnapshot }) {
       </div>
 
       {total > 0 ? (
-        <div className={styles.segments} aria-hidden>
-          {segments.map((segment) => (
-            <span
-              key={segment.key}
-              className={styles.segment}
-              data-segment={segment.key}
-              style={{ flexGrow: segment.tokens }}
-            />
-          ))}
-        </div>
+        <>
+          <div className={styles.compositionHead}>
+            <span>{t('usageCompositionTitle')}</span>
+            <span>{t('usagePerRequest', { tokens: formatTokens(perRequest) })}</span>
+          </div>
+          <div className={styles.segments} aria-hidden>
+            {segments.map((segment) => (
+              <span
+                key={segment.key}
+                className={styles.segment}
+                data-segment={segment.key}
+                style={{ flexGrow: segment.tokens }}
+                title={t(segment.labelKey as Parameters<typeof t>[0])}
+              />
+            ))}
+          </div>
+          <ul className={styles.segmentFacts}>
+            {facts.map((fact) => (
+              <li key={fact.key} className={styles.segmentFact}>
+                <i className={styles.factChip} data-segment={fact.key} aria-hidden />
+                <span className={styles.factLabel}>{fact.label}</span>
+                <span className={styles.factValue}>{formatTokens(fact.tokens)}</span>
+                <span className={styles.factShare}>
+                  {shareText(total > 0 ? fact.tokens / total : 0)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
       ) : (
-        <div className={`${styles.segments} ${styles.segmentsEmpty}`} aria-hidden>
-          <span className={styles.segmentEmpty} />
-        </div>
+        <p className={styles.emptyState}>{t('usageEmptyRange')}</p>
       )}
+    </div>
+  )
+}
 
-      <ul className={styles.segmentFacts}>
-        {facts.map((fact) => (
-          <li key={fact.key} className={styles.segmentFact}>
-            <i className={styles.factChip} data-segment={fact.key} aria-hidden />
-            <span className={styles.factLabel}>{fact.label}</span>
-            <span className={styles.factValue}>{formatTokens(fact.tokens)}</span>
-            <span className={styles.factShare}>
-              {shareText(total > 0 ? fact.tokens / total : 0)}
-            </span>
-          </li>
-        ))}
-      </ul>
-      {total === 0 && <p className={styles.empty}>{t('usageEmptyRange')}</p>}
+/**
+ * 单日区间不画趋势:一根柱子说明不了走势,还会把"每日用量"写成废话。
+ * 改成把今天放到累计刻度里 —— 和累计日均比高低,并标出是否刷新了最忙一天。
+ */
+function DayFocus({ snapshot, locale }: { snapshot: UsageSnapshot; locale: string }) {
+  const day = snapshot.days[0]
+  const today = day?.totalTokens ?? 0
+  if (day === undefined || today <= 0) return null
+  const lifetime = snapshot.lifetime
+  const average = lifetime.activeDays > 0 ? lifetime.totalTokens / lifetime.activeDays : 0
+  const scale = Math.max(today, average, 1)
+  const percent = average > 0 ? (today / average) * 100 : 0
+  const percentText = new Intl.NumberFormat(
+    locale.startsWith('zh') ? 'zh-CN' : 'en-US',
+    { maximumFractionDigits: percent >= 10 ? 0 : 1 },
+  ).format(percent)
+
+  return (
+    <div className={styles.dayFocus}>
+      <div className={styles.dayFocusHead}>
+        <div>
+          <h3>{t('usageDayFocusTitle')}</h3>
+          <p className={styles.dayFocusHint}>{t('usageDayFocusHint')}</p>
+        </div>
+        <span className={styles.dayFocusDate}>{fullDateText(day.date, locale)}</span>
+      </div>
+      <div className={styles.compare}>
+        <div className={styles.compareRow}>
+          <span className={styles.compareLabel}>{t('usageRangeToday')}</span>
+          <span className={styles.compareTrack} aria-hidden>
+            <i data-tone="today" style={{ width: `${(today / scale) * 100}%` }} />
+          </span>
+          <span className={styles.compareValue}>{formatTokens(today)}</span>
+        </div>
+        <div className={styles.compareRow}>
+          <span className={styles.compareLabel}>{t('usageLifetimeDailyAverage')}</span>
+          <span className={styles.compareTrack} aria-hidden>
+            <i data-tone="average" style={{ width: `${(average / scale) * 100}%` }} />
+          </span>
+          <span className={styles.compareValue}>{formatTokens(average)}</span>
+        </div>
+      </div>
+      <div className={styles.dayFocusFoot}>
+        {percent > 0 && <span>{t('usageTodayVsAverage', { percent: percentText })}</span>}
+        {lifetime.peakDay === day.date && (
+          <span className={styles.dayBadge}>{t('usageTodayPeakBadge')}</span>
+        )}
+      </div>
     </div>
   )
 }
@@ -376,33 +624,55 @@ function RangeOverview({ snapshot }: { snapshot: UsageSnapshot }) {
 /**
  * 用量趋势。
  *
- * 手绘柱子而不是引图表库:一条柱状序列不需要坐标系、缩放与交互,拉进来
+ * 手绘堆叠柱而不是引图表库:一条柱状序列不需要坐标系、缩放与交互,拉进来
  * 的依赖会立刻成为首屏最大的一块。柱高按窗口内峰值归一 —— 归一化到全量
  * 峰值会让安静的窗口整片贴地。
  *
- * 粒度由区间长度决定(见 `chartPoints`):一个月内一天一柱,更长按周、按月。
+ * 粒度由区间长度决定(见 `chartBucketSize`):一个月内一天一柱,更长按周、
+ * 按月。标题和均值线都跟着粒度走,避免"每日用量"里立着一周高的柱子。
  */
 function DailyTrend({ snapshot, locale }: { snapshot: UsageSnapshot; locale: string }) {
   const points = useMemo(() => chartPoints(snapshot.days), [snapshot.days])
+  const bucket = chartBucketSize(snapshot.days.length)
   const ceiling = chartCeiling(points)
   const ticks = useMemo(() => axisLabelIndexes(points.length), [points.length])
-  if (points.length === 0) return null
+  // 每根柱的平均,而不是日历日均:按周/按月分桶时,日均线会贴在底部。
+  const average = points.length > 0 ? snapshot.summary.totalTokens / points.length : 0
+  if (points.length === 0 || snapshot.summary.totalTokens <= 0) return null
+  const title = bucket === 1
+    ? t('usageDailyTitle')
+    : bucket === 7
+      ? t('usageChartWeekly')
+      : t('usageChartMonthly')
 
   return (
     <div className={styles.chart}>
       <div className={styles.chartHead}>
-        <h3>{t('usageDailyTitle')}</h3>
-        <span className={styles.chartPeak}>
-          {t('usageChartPeak', { tokens: formatTokens(ceiling) })}
-        </span>
+        <h3>{title}</h3>
+        <div className={styles.chartStats}>
+          <span>{t('usageChartPeak', { tokens: formatTokens(ceiling) })}</span>
+          <span>{t('usageChartAverage', { tokens: formatTokens(average) })}</span>
+        </div>
+      </div>
+      <div className={styles.chartLegend} aria-hidden>
+        <span><i data-segment="uncached" />{t('turnUsageInputUncached')}</span>
+        <span><i data-segment="cache" />{t('cacheReadTokens')}</span>
+        <span><i data-segment="output" />{t('outputTokens')}</span>
       </div>
       <div className={styles.chartBody}>
+        {average > 0 && (
+          <span
+            className={styles.chartAverage}
+            style={{ bottom: `${Math.min(100, barShare(average, ceiling) * 100)}%` }}
+            title={t('usageChartAverage', { tokens: formatTokens(average) })}
+            aria-hidden
+          />
+        )}
         <div className={styles.bars}>
           {points.map((point) => (
             <span
               key={point.date}
-              className={styles.bar}
-              style={{ height: `${Math.max(point.total > 0 ? 2 : 0, barShare(point.total, ceiling) * 100)}%` }}
+              className={styles.barSlot}
               data-empty={point.total === 0}
               title={t('usageDayCell', {
                 date:
@@ -411,7 +681,16 @@ function DailyTrend({ snapshot, locale }: { snapshot: UsageSnapshot; locale: str
                     : fullDateText(point.date, locale),
                 tokens: formatTokens(point.total),
               })}
-            />
+            >
+              <span
+                className={styles.bar}
+                style={{ height: `${Math.max(point.total > 0 ? 3 : 1, barShare(point.total, ceiling) * 100)}%` }}
+              >
+                <i data-segment="output" style={{ flexGrow: point.output }} />
+                <i data-segment="cache" style={{ flexGrow: point.cache }} />
+                <i data-segment="uncached" style={{ flexGrow: point.input }} />
+              </span>
+            </span>
           ))}
         </div>
       </div>
@@ -430,37 +709,51 @@ function DailyTrend({ snapshot, locale }: { snapshot: UsageSnapshot; locale: str
 
 /** 模型排行:按计费 token 排序,条长相对榜首。 */
 function ModelRanking({ snapshot }: { snapshot: UsageSnapshot }) {
-  const rows = snapshot.models.slice(0, 8)
+  // 只上报了请求、没有计费 token 的行不进排行:用户看的是"钱花在哪"。
+  const rows = snapshot.models.filter((row) => row.totalTokens > 0).slice(0, 8)
   const top = rows[0]?.totalTokens ?? 0
   return (
     <div className={styles.rank}>
-      <h3>{t('usageModelsTitle')}</h3>
+      <div className={styles.rankHead}>
+        <h3>{t('usageModelsTitle')}</h3>
+        <span className={styles.rankHint}>{t('usageModelsHint')}</span>
+      </div>
       {rows.length === 0 ? (
-        <p className={styles.empty}>{t('usageEmptyRange')}</p>
+        <p className={styles.emptyState}>{t('usageEmptyRange')}</p>
       ) : (
-        <ul className={styles.rankList}>
-          {rows.map((row) => (
-            <li key={`${row.provider}\u0000${row.model}`} className={styles.rankRow}>
-              <div className={styles.rankTop}>
-                <span className={styles.rankName} title={`${row.provider} / ${row.model}`}>
-                  {row.model}
+        <ol className={styles.rankList}>
+          {rows.map((row, index) => (
+            <li
+              key={`${row.provider}\u0000${row.model}`}
+              className={styles.rankRow}
+              data-top={index === 0 || undefined}
+            >
+              <span className={styles.rankIndex}>{String(index + 1).padStart(2, '0')}</span>
+              <div className={styles.rankBody}>
+                <div className={styles.rankTop}>
+                  <span
+                    className={styles.rankName}
+                    title={modelLabel(row.provider, row.model)}
+                  >
+                    {row.model}
+                  </span>
+                  <span className={styles.rankValue}>{formatTokens(row.totalTokens)}</span>
+                  <span className={styles.rankShare}>{shareText(row.share)}</span>
+                </div>
+                <div className={styles.rankTrack} aria-hidden>
+                  <span
+                    className={styles.rankFill}
+                    data-tone="model"
+                    style={{ width: `${barShare(row.totalTokens, top) * 100}%` }}
+                  />
+                </div>
+                <span className={styles.rankMeta}>
+                  {row.provider} · {t('usageRequestsCount', { n: formatCount(row.requests) })}
                 </span>
-                <span className={styles.rankValue}>{formatTokens(row.totalTokens)}</span>
-                <span className={styles.rankShare}>{shareText(row.share)}</span>
               </div>
-              <div className={styles.rankTrack} aria-hidden>
-                <span
-                  className={styles.rankFill}
-                  data-tone="model"
-                  style={{ width: `${barShare(row.totalTokens, top) * 100}%` }}
-                />
-              </div>
-              <span className={styles.rankMeta}>
-                {row.provider} · {t('usageRequestsCount', { n: formatCount(row.requests) })}
-              </span>
             </li>
           ))}
-        </ul>
+        </ol>
       )}
     </div>
   )
@@ -468,38 +761,49 @@ function ModelRanking({ snapshot }: { snapshot: UsageSnapshot }) {
 
 /** 会话排行:同一份用量按会话归属,回答"哪个会话最贵"。 */
 function SessionRanking({ snapshot, locale }: { snapshot: UsageSnapshot; locale: string }) {
-  const rows = snapshot.sessions.slice(0, 8)
+  // 同模型榜:零 token 的会话不占排行位置。
+  const rows = snapshot.sessions.filter((row) => row.totalTokens > 0).slice(0, 8)
   const top = rows[0]?.totalTokens ?? 0
   return (
     <div className={styles.rank}>
-      <h3>{t('usageSessionsTitle')}</h3>
+      <div className={styles.rankHead}>
+        <h3>{t('usageSessionsTitle')}</h3>
+        <span className={styles.rankHint}>{t('usageSessionsHint')}</span>
+      </div>
       {rows.length === 0 ? (
-        <p className={styles.empty}>{t('usageEmptyRange')}</p>
+        <p className={styles.emptyState}>{t('usageEmptyRange')}</p>
       ) : (
-        <ul className={styles.rankList}>
-          {rows.map((row) => (
-            <li key={row.id} className={styles.rankRow}>
-              <div className={styles.rankTop}>
-                <span className={styles.rankName} title={sessionLabel(row)}>
-                  {sessionLabel(row)}
+        <ol className={styles.rankList}>
+          {rows.map((row, index) => (
+            <li
+              key={row.id}
+              className={styles.rankRow}
+              data-top={index === 0 || undefined}
+            >
+              <span className={styles.rankIndex}>{String(index + 1).padStart(2, '0')}</span>
+              <div className={styles.rankBody}>
+                <div className={styles.rankTop}>
+                  <span className={styles.rankName} title={sessionLabel(row)}>
+                    {sessionLabel(row)}
+                  </span>
+                  <span className={styles.rankValue}>{formatTokens(row.totalTokens)}</span>
+                  {row.subagent && <span className={styles.chip}>{t('usageSubagent')}</span>}
+                </div>
+                <div className={styles.rankTrack} aria-hidden>
+                  <span
+                    className={styles.rankFill}
+                    data-tone="session"
+                    style={{ width: `${barShare(row.totalTokens, top) * 100}%` }}
+                  />
+                </div>
+                <span className={styles.rankMeta}>
+                  {relativeDay(row.updatedAt, locale)} ·{' '}
+                  {t('usageRequestsCount', { n: formatCount(row.requests) })}
                 </span>
-                <span className={styles.rankValue}>{formatTokens(row.totalTokens)}</span>
-                {row.subagent && <span className={styles.chip}>{t('usageSubagent')}</span>}
               </div>
-              <div className={styles.rankTrack} aria-hidden>
-                <span
-                  className={styles.rankFill}
-                  data-tone="session"
-                  style={{ width: `${barShare(row.totalTokens, top) * 100}%` }}
-                />
-              </div>
-              <span className={styles.rankMeta}>
-                {relativeDay(row.updatedAt, locale)} ·{' '}
-                {t('usageRequestsCount', { n: formatCount(row.requests) })}
-              </span>
             </li>
           ))}
-        </ul>
+        </ol>
       )}
     </div>
   )

@@ -65,8 +65,9 @@ const unexpectedApi = ['answerApproval', 'answerAsk', 'cancelAsk', 'cancelSessio
   'forkSession', 'getCheckpointDiff', 'getCheckpoints', 'getSession', 'goalAction', 'rewindSession',
   'setSessionAgentPreset', 'setSessionPermission', 'chatCompletion']
 const stubs = new Map([
+  ['serverEvents', 'export function subscribeServerEvents() { return () => {}; } export function subscribeServerStatus() { return () => {}; }'],
   ['composerMemory', `${bridgePrelude}
-    export async function loadComposer(scope) { return structuredClone(b.memory.get(scope) ?? { text: '', images: [], attachments: [], quotes: [], queue: [] }); }
+    export async function loadComposer(scope) { return structuredClone(b.memory.get(scope) ?? { text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] }); }
     export function readComposerText(scope) { return b.memory.get(scope)?.text ?? null; }
     export async function saveComposer(scope, snapshot) { b.memory.set(scope, structuredClone(snapshot)); }
   `],
@@ -77,6 +78,7 @@ const stubs = new Map([
       return { groups: [{ id: 'mock-provider', label: 'Mock', models: [{ id: 'mock-model', name: 'Mock', inputModalities: ['text', 'image'] }] }] };
     }
     export async function getSettings() { b.record('getSettings', []); return { namespaces: [] }; }
+    export async function getKnowledgeBases() { b.record('getKnowledgeBases', []); return { bases: [] }; }
     export async function permissionCatalog() { b.record('permissionCatalog', []); return { modes: ['read-only', 'auto-edit', 'plan', 'full'] }; }
     export async function listAgentPresets() { b.record('listAgentPresets', []); return { modeSelection: false, default: null, presets: [] }; }
     export function subscribeEvents(...args) { b.record('subscribeEvents', args); return () => {}; }
@@ -573,7 +575,7 @@ try {
     assert.deepEqual(calls('postPrompt')[0].args[1].images, [])
     assert.deepEqual(calls('postPrompt')[0].args[1].files, [])
     assert.ok(chip(), 'Failure must preserve the quote chip after activating the created session')
-    assert.deepEqual(bridge.memory.get(`project:${project.id}`), { text: '', images: [], attachments: [], quotes: [], queue: [] }, 'Migration clears the old project snapshot without cleanup resurrecting it')
+    assert.deepEqual(bridge.memory.get(`project:${project.id}`), { text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] }, 'Migration clears the old project snapshot without cleanup resurrecting it')
     assert.deepEqual(bridge.memory.get('session:mock-new-session').quotes, [expectedQuote()], 'Failed first send persists the quote in the created session')
     assert.equal(editorApi.serializeEditor(editor()), '')
     assert.equal(sendButton().disabled, false)

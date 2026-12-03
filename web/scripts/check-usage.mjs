@@ -249,6 +249,16 @@ try {
   assert.ok(page.includes("role=\"tab\""))
   assert.ok(page.includes('aria-selected'))
   assert.ok(page.includes('lifetime'), '总览条读 lifetime,不随区间缩水')
+  assert.ok(
+    /snapshot\.days\.length <= 1/.test(page),
+    '单日区间不画每日趋势:一根柱子说明不了走势',
+  )
+  assert.ok(page.includes('DayFocus'), '单日区间改成今日聚焦:和累计日均对照')
+  assert.ok(page.includes('chartBucketSize'), '趋势标题与均值线跟随日/周/月粒度')
+  assert.ok(
+    /filter\(\(row\) => row\.totalTokens > 0\)/.test(page),
+    '零 token 的模型/会话不占排行位置',
+  )
   const settingsRoute = readFileSync(join(root, 'src/settingsRoute.ts'), 'utf8')
   assert.ok(settingsRoute.includes("'#usage'"), '旧用量地址仍可直达设置内用量分类')
   assert.ok(settingsRoute.includes("'usage'"), '设置分类包含用量')

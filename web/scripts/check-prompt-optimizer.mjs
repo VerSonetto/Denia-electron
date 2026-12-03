@@ -50,8 +50,9 @@ const unexpectedApi = ['answerApproval', 'answerAsk', 'cancelAsk', 'cancelSessio
   'forkSession', 'getCheckpointDiff', 'getCheckpoints', 'getSession', 'goalAction', 'rewindSession',
   'setSessionAgentPreset', 'setSessionPermission', 'postPrompt', 'pickFiles']
 const stubs = new Map([
+  ['serverEvents', 'export function subscribeServerEvents() { return () => {}; } export function subscribeServerStatus() { return () => {}; }'],
   ['composerMemory', `${prelude}
-    const empty = () => ({ text: '', images: [], attachments: [], quotes: [], queue: [] });
+    const empty = () => ({ text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] });
     export async function loadComposer(scope) { return structuredClone(b.memory.get(scope) ?? empty()); }
     export function readComposerText(scope) { return b.memory.get(scope)?.text ?? null; }
     export async function saveComposer(scope, snapshot) { b.memory.set(scope, structuredClone(snapshot)); }
@@ -60,6 +61,7 @@ const stubs = new Map([
     export class ApiError extends Error {}
     export async function getCatalog() { return { groups: [{ id: 'mock-provider', label: 'Mock', models: [{ id: 'mock-model', name: 'Mock', inputModalities: ['text'] }] }] }; }
     export async function getSettings() { return { namespaces: [] }; }
+    export async function getKnowledgeBases() { return { bases: [] }; }
     export async function permissionCatalog() { return { modes: ['read-only', 'auto-edit', 'plan', 'full'] }; }
     export async function listAgentPresets() { return { modeSelection: false, default: null, presets: [] }; }
     export function subscribeEvents() { return () => {}; }

@@ -5,6 +5,13 @@ import type {
   CredentialInfo,
   DiscoveredModel,
   ModelCatalog,
+  KnowledgeBaseView,
+  KnowledgeDocumentPreview,
+  KnowledgeDocumentSummary,
+  KnowledgeHit,
+  KnowledgeReadPage,
+  KnowledgeScope,
+  KnowledgeSourceView,
   ModelSelection,
   PermissionChoice,
   PermissionMode,
@@ -106,7 +113,7 @@ export function replaceNamespace(
   ns: string,
   value: unknown,
   expectedRevision?: number,
-): Promise<unknown> {
+): Promise<{ revision: number }> {
   return http(`/api/settings/${encodeURIComponent(ns)}`, {
     method: 'PUT',
     body: JSON.stringify({ value, expectedRevision }),
@@ -938,6 +945,8 @@ export function postPrompt(
     quoted?: QuotedContext[]
     /** 显式直调的技能名(user-invocable);后端以「用户显式调用技能」注入正文。 */
     skills?: string[]
+    /** 本轮选择的知识库；后端只在这些库里检索和读取。 */
+    knowledgeBaseIds?: string[]
     /** 消息来源（user / queue / interject / guide）；仅用于服务端轨迹记录。 */
     source?: 'user' | 'queue' | 'interject' | 'guide'
   },
@@ -962,6 +971,104 @@ export function steerSession(
     method: 'POST',
     body: JSON.stringify(body),
   })
+}
+
+// —— 知识库 ——
+
+export function getKnowledgeBases(): Promise<{ bases: KnowledgeBaseView[] }> {
+  return http('/api/knowledge')
+}
+
+export function createKnowledgeBase(name: string): Promise<{ base: KnowledgeBaseView }> {
+  return http('/api/knowledge', { method: 'POST', body: JSON.stringify({ name }) })
+}
+
+export function renameKnowledgeBase(id: string, name: string): Promise<{ base: KnowledgeBaseView }> {
+  return http(`/api/knowledge/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  })
+}
+
+export function deleteKnowledgeBase(id: string): Promise<{ ok: boolean }> {
+  return http(`/api/knowledge/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function importKnowledgeMarkdown(
+  id: string,
+  files: { name: string; text: string }[],
+): Promise<{ sources: KnowledgeSourceView[] }> {
+  return http(`/api/knowledge/${encodeURIComponent(id)}/markdown`, {
+    method: 'POST',
+    body: JSON.stringify({ files }),
+  }, 60_000)
+}
+
+export function importKnowledgeWeb(
+  id: string,
+  url: string,
+  scope: KnowledgeScope,
+): Promise<{ source: KnowledgeSourceView }> {
+  return http(`/api/knowledge/${encodeURIComponent(id)}/web`, {
+    method: 'POST',
+    body: JSON.stringify({ url, scope }),
+  })
+}
+
+export function retryKnowledgeSource(baseId: string, sourceId: string): Promise<{ source: KnowledgeSourceView }> {
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/sources/${encodeURIComponent(sourceId)}/retry`, {
+    method: 'POST',
+  })
+}
+
+export function cancelKnowledgeSource(baseId: string, sourceId: string): Promise<{ ok: boolean }> {
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/sources/${encodeURIComponent(sourceId)}/cancel`, {
+    method: 'POST',
+  })
+}
+
+export function deleteKnowledgeSource(baseId: string, sourceId: string): Promise<{ ok: boolean }> {
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/sources/${encodeURIComponent(sourceId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getKnowledgeDocuments(
+  baseId: string,
+  sourceId?: string,
+): Promise<{ documents: KnowledgeDocumentSummary[] }> {
+  const query = sourceId ? `?sourceId=${encodeURIComponent(sourceId)}` : ''
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/documents${query}`)
+}
+
+export function getKnowledgeDocument(
+  baseId: string,
+  documentId: string,
+): Promise<KnowledgeDocumentPreview> {
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/documents/${encodeURIComponent(documentId)}?preview=1`)
+}
+
+export function readKnowledgeSection(
+  baseId: string,
+  documentId: string,
+  sectionId?: string,
+  cursor = 0,
+  limit = 8000,
+): Promise<KnowledgeReadPage> {
+  const params = new URLSearchParams()
+  if (sectionId) params.set('sectionId', sectionId)
+  params.set('cursor', String(cursor))
+  params.set('limit', String(limit))
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/documents/${encodeURIComponent(documentId)}/read?${params.toString()}`)
+}
+
+export function searchKnowledge(
+  baseId: string,
+  query: string,
+  limit = 8,
+): Promise<{ hits: KnowledgeHit[] }> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) })
+  return http(`/api/knowledge/${encodeURIComponent(baseId)}/search?${params.toString()}`)
 }
 
 /** 切换当前会话权限预设。 */
@@ -1443,8 +1550,9 @@ export function toggleMcpTool(
 /* ---- 用量统计 ---- */
 
 /** 全量 token 用量快照;折叠缓存由服务端持有,切换区间只换视图。 */
-export function getUsage(range: UsageRange = '30d'): Promise<UsageSnapshot> {
-  return http(`/api/usage?range=${encodeURIComponent(range)}`, undefined, 60_000)
+export function getUsage(range: UsageRange = '30d', force = false): Promise<UsageSnapshot> {
+  const suffix = force ? '&refresh=1' : ''
+  return http(`/api/usage?range=${encodeURIComponent(range)}${suffix}`, undefined, 60_000)
 }
 
 /** 「用应用打开」:本机探测到的应用 id,保持菜单顺序。 */

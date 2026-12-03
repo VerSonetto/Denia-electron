@@ -13,7 +13,7 @@ import {
   type QueueUpdatedDetail,
 } from './queueScheduler';
 import { peekModelSelection } from '../../modelSelectionStore';
-import type { QueuedMessage, PendingAttachment, UserMessagePreview } from '../../types';
+import type { KnowledgeSelection, QueuedMessage, PendingAttachment, UserMessagePreview } from '../../types';
 import type { TrajectoryQuote } from '../../trajectory';
 
 export type PostMessageFn = (
@@ -47,6 +47,8 @@ export function useMessageQueue({
   setPastedImages,
   setAttachments,
   setTrajQuotes,
+  selectedKnowledge,
+  setSelectedKnowledge,
   pastedImages,
   attachments,
   trajQuotes,
@@ -66,6 +68,8 @@ export function useMessageQueue({
   setPastedImages: (value: PastedImage[]) => void
   setAttachments: (value: PendingAttachment[]) => void
   setTrajQuotes: (value: TrajectoryQuote[]) => void
+  selectedKnowledge: KnowledgeSelection[]
+  setSelectedKnowledge: (value: KnowledgeSelection[]) => void
   pastedImages: PastedImage[]
   attachments: PendingAttachment[]
   trajQuotes: TrajectoryQuote[]
@@ -180,6 +184,7 @@ export function useMessageQueue({
     setPastedImages(message.images ?? [])
     setAttachments(message.attachments ?? [])
     setTrajQuotes((message.quotes ?? []) as TrajectoryQuote[])
+    setSelectedKnowledge(message.knowledge ?? [])
     setQueuedMessages((previous) => previous.filter((item) => item.id !== message.id))
     promptRef.current?.focus()
   }
@@ -251,6 +256,7 @@ export function useMessageQueue({
       images: pastedImages.length > 0 ? pastedImages : undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
       quotes: trajQuotes.length > 0 ? trajQuotes : undefined,
+      knowledge: selectedKnowledge.length > 0 ? selectedKnowledge : undefined,
       mode: options.mode ?? 'guide',
       state: options.state ?? 'queued',
       selection: peekModelSelection() ?? undefined,
@@ -261,6 +267,7 @@ export function useMessageQueue({
     setPastedImages([])
     setAttachments([])
     setTrajQuotes([])
+    setSelectedKnowledge([])
     return message
   }
 

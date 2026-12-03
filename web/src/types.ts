@@ -231,6 +231,95 @@ export function isPendingAttachment(value: unknown): value is PendingAttachment 
  * 纯文本:排队时把输入区里的这些内容整体搬进队列(输入区随之下空),发送
  * 时原样交回 postMessage,与手动发送走同一条链路。
  */
+/** Composer-side reference to one selected knowledge base. */
+export interface KnowledgeSelection {
+  id: string
+  name: string
+}
+
+export type KnowledgeSourceKind = 'markdown' | 'web'
+export type KnowledgeSourceStatus = 'importing' | 'ready' | 'partial' | 'error'
+export type KnowledgeScope = 'auto' | 'page' | 'section'
+
+export interface KnowledgeSourceView {
+  id: string
+  kind: KnowledgeSourceKind
+  title: string
+  location: string
+  scope?: KnowledgeScope
+  status: KnowledgeSourceStatus
+  error?: string
+  addedAt: number
+  updatedAt: number
+  pagesDiscovered: number
+  pagesIndexed: number
+  documents: number
+  chunks: number
+}
+
+export interface KnowledgeBaseView {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  sources: KnowledgeSourceView[]
+  documentCount: number
+  chunkCount: number
+}
+
+export interface KnowledgeDocumentSummary {
+  id: string
+  sourceId: string
+  title: string
+  url?: string
+  path?: string
+  charCount: number
+  sections: number
+  updatedAt: number
+}
+
+export interface KnowledgeHit {
+  baseId: string
+  baseName: string
+  documentId: string
+  sectionId: string
+  anchor: string
+  title: string
+  heading: string
+  snippet: string
+  source: string
+  score: number
+}
+
+export interface KnowledgeReadPage {
+  baseId: string
+  documentId: string
+  sectionId?: string
+  title: string
+  heading: string
+  source: string
+  text: string
+  cursor: number
+  nextCursor: number | null
+  totalChars: number
+  done: boolean
+}
+
+export interface KnowledgeDocumentPreview {
+  document: {
+    id: string
+    sourceId: string
+    title: string
+    url?: string
+    path?: string
+    charCount: number
+    sections: { id: string; title: string; path: string; anchor: string; level: number }[]
+    updatedAt: number
+  }
+  source: string
+  preview: { text: string; truncated: boolean; totalChars: number }
+}
+
 export interface QueuedMessage {
   id: string
   text: string
@@ -238,6 +327,8 @@ export interface QueuedMessage {
   attachments?: PendingAttachment[]
   /** 轨迹引用(与 trajectory.ts 的 TrajectoryQuote 同形,避免循环依赖在此展开)。 */
   quotes?: { id: string; title: string; text: string }[]
+  /** 随消息一起排队/发送的知识库选择。 */
+  knowledge?: KnowledgeSelection[]
   /**
    * 发送方式（旧持久化队列缺省视为 guide：原语义就是"本轮结束后发送"）。
    * - guide：不打断当前轮次，服务端在步骤边界注入（未赶上则由队列在轮次

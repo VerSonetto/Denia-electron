@@ -293,6 +293,7 @@ export const BASELINE_CHANNELS = new Set([
   'system-prompt-update',
   'runtime-context',
   'coding-workbench',
+  'knowledge-context',
 ])
 
 /** Last turn number in the log (0 when no turn has started). */

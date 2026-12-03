@@ -12,6 +12,7 @@ import {
   IconThink,
   IconTodo,
   IconTool,
+  IconToolKnowledge,
   IconWrite,
 } from '../icons'
 import { NodeView } from './NodeView'
@@ -25,6 +26,7 @@ type ProcessActivity =
   | 'edit'
   | 'subagents'
   | 'plan'
+  | 'knowledge'
   | 'tools'
 
 const RUNNING_LABELS = {
@@ -36,6 +38,7 @@ const RUNNING_LABELS = {
   edit: 'processGroupRunningEdit',
   subagents: 'processGroupRunningSubagents',
   plan: 'processGroupRunningPlan',
+  knowledge: 'processGroupRunningKnowledge',
   tools: 'processGroupRunningTools',
 } as const
 
@@ -48,6 +51,7 @@ const DONE_LABELS = {
   edit: 'processGroupDoneEdit',
   subagents: 'processGroupDoneSubagents',
   plan: 'processGroupDonePlan',
+  knowledge: 'processGroupDoneKnowledge',
   tools: 'processGroupDoneTools',
 } as const
 
@@ -68,6 +72,7 @@ function activityOf(name: string): ProcessActivity {
     return 'subagents'
   }
   if (name === 'todo_write' || name === 'goal') return 'plan'
+  if (name === 'knowledge_search' || name === 'knowledge_read') return 'knowledge'
   return 'tools'
 }
 
@@ -89,6 +94,8 @@ function iconOf(activity: ProcessActivity): JSX.Element {
       return <IconAgentSpawn size={14} />
     case 'plan':
       return <IconTodo size={14} />
+    case 'knowledge':
+      return <IconToolKnowledge size={14} />
     default:
       return <IconTool size={14} />
   }

@@ -11,6 +11,8 @@ import {
   IconJobOutput,
   IconToolSkill,
   IconToolAsk,
+  IconToolKnowledgeSearch,
+  IconToolKnowledgeRead,
   IconTerminal,
   IconRead,
   IconWrite,
@@ -37,6 +39,8 @@ export function toolMeta(name: string): { title: string; icon: JSX.Element } {
     case 'job_output': return { title: t('runtimeOutput'), icon: <IconJobOutput size={14} /> }
     case 'skill': return { title: t('runtimeSkills'), icon: <IconToolSkill size={14} /> }
     case 'ask': return { title: t('askTitle'), icon: <IconToolAsk size={14} /> }
+    case 'knowledge_search': return { title: t('knowledgeToolSearch'), icon: <IconToolKnowledgeSearch size={14} /> }
+    case 'knowledge_read': return { title: t('knowledgeToolRead'), icon: <IconToolKnowledgeRead size={14} /> }
 
     case 'bash':
       return { title: 'Bash', icon: <IconTerminal size={14} /> }

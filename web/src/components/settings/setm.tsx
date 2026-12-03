@@ -95,23 +95,28 @@ export function SetmCard({
   )
 }
 
-export function SetmTiles<T extends string>({
+export function SetmTiles<T extends string | number>({
   value,
   options,
   onChange,
+  label,
+  disabled,
 }: {
   value: T
   options: { id: T; label: string }[]
   onChange: (next: T) => void
+  label?: string
+  disabled?: boolean
 }) {
   return (
-    <div className="setm-tiles" role="radiogroup">
+    <div className="setm-tiles" role="radiogroup" aria-label={label}>
       {options.map((option) => (
         <button
           key={option.id}
           type="button"
           role="radio"
           aria-checked={value === option.id}
+          disabled={disabled}
           className={`setm-tile${value === option.id ? ' active' : ''}`}
           onClick={() => onChange(option.id)}
         >

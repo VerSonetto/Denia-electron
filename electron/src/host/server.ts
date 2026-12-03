@@ -48,6 +48,8 @@ import { FileHistoryStore } from '../session/file-history.ts'
 import { GoalStore } from '../goal/store.ts'
 import { GoalRuntime } from '../goal/runtime.ts'
 import { ToolRegistry } from '../tools/index.ts'
+import { KnowledgeService } from '../knowledge/service.ts'
+import { KnowledgeRuntime } from '../knowledge/runtime.ts'
 import { ServerApprovalBridge } from './approval-bridge.ts'
 import { ServerAskBridge } from './ask-bridge.ts'
 import { HostServices } from './services.ts'
@@ -73,6 +75,7 @@ import {
   safeDecode,
 } from './http.ts'
 import { handleIntegrationsApi } from './routes/integrations.ts'
+import { handleKnowledgeApi } from './routes/knowledge.ts'
 import { handleLlmApi } from './routes/llm.ts'
 import { handleMcpApi } from './routes/mcp.ts'
 import { handleSessionsApi } from './routes/sessions.ts'
@@ -140,6 +143,8 @@ export interface Host {
   remote: RemoteRuntime
   /** Project registry; tests and the settings pages read it. */
   projects: ProjectStore
+  /** Local knowledge bases and their import jobs. */
+  knowledge: KnowledgeService
   /** PTY terminal registry behind the side-pane terminal tabs. */
   terminals: TerminalManager
   close(): Promise<void>
@@ -425,6 +430,11 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       }
     },
   })
+  const knowledge = new KnowledgeService({
+    home,
+    onChange: (event) => broadcast(event),
+  })
+  const knowledgeRuntime = new KnowledgeRuntime(knowledge)
   const describedToolNames = (): string[] =>
     [...new Set([
       ...registry.names(),
@@ -460,6 +470,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     projects,
     fileHistory,
     goal: goalRuntime,
+    knowledge: knowledgeRuntime,
     permissionStateOf: (sessionId) => driver.permissionStateOf(sessionId),
     apiBase: () => instanceBase,
   })
@@ -636,6 +647,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
         approvalChannel,
         askChannel,
         goalRuntime,
+        knowledge: knowledgeRuntime,
         config: () => config,
         broadcast,
         runningSessionIds,
@@ -653,6 +665,8 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       await hub.handlePoll(res, url)
       return
     }
+
+    if (await handleKnowledgeApi({ knowledge, broadcast }, req, res, pathname, url, method)) return
 
     if (await handleWorkspaceApi({
       projects,
@@ -838,6 +852,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     usage,
     remote,
     projects,
+    knowledge,
     terminals,
     async close() {
       configWatch?.dispose()
@@ -853,11 +868,16 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       subagents.close()
       completions.close()
       await mcp.shutdownAll()
+      knowledge.dispose()
       driver.dispose()
       for (const id of store.list().map((summary) => summary.id)) {
         store.flush(id)
       }
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      const closed = Promise.withResolvers<void>()
+      server.close(() => closed.resolve())
+      // Stop active session-follow SSE requests as well as idle connections.
+      server.closeAllConnections()
+      await closed.promise
     },
   }
 }

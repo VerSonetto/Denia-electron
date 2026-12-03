@@ -10,7 +10,7 @@
  *
  * B 段直接读源码：这些断言的价值在于"回归时立刻失败"，而不是复述实现。
  */
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -181,23 +181,19 @@ check('空描述符返回空串', display.subagentSnapshotText(null), '')
 /* ---------- B) 契约与清理 ---------- */
 const read = (relative) => readFileSync(join(repo, relative), 'utf8')
 
-const runtimeSettings = read('web/src/components/settings/RuntimeSettings.tsx')
-assert(
-  'RuntimeSettings 的字段表不再含 maxAgents',
-  !runtimeSettings.includes("['maxAgents'"),
-  '字段表里仍有 maxAgents 输入框',
-)
-assert(
-  'RuntimeSettings 的字段表不再含 maxDepth',
-  !runtimeSettings.includes("['maxDepth'"),
-  '字段表里仍有 maxDepth 输入框',
-)
-assert('RuntimeSettings 主动剔除废弃字段', runtimeSettings.includes('delete next.maxAgents'))
-
 const i18n = read('web/src/i18n.ts')
 assert('i18n 不再定义 runtimeMaxAgents', !i18n.includes('runtimeMaxAgents'))
 assert('i18n 不再定义 runtimeMaxDepth', !i18n.includes('runtimeMaxDepth'))
-assert('任务页改名为「任务与运行时」', i18n.includes('runtimeSettings: "任务与运行时"'))
+const settingsRouteSource = read('web/src/settingsRoute.ts')
+assert('设置导航不再包含「任务与运行时」', !settingsRouteSource.includes("'runtime'"))
+const settingsPage = read('web/src/pages/SettingsPage.tsx')
+assert('设置页不再挂载 RuntimeSettings', !settingsPage.includes('RuntimeSettings'))
+assert('i18n 不再定义运行时页文案', !i18n.includes('runtimeSettings'))
+assert(
+  '运行时设置组件与样式已删除',
+  !existsSync(join(repo, 'web/src/components/settings/RuntimeSettings.tsx')) &&
+    !existsSync(join(repo, 'web/src/components/settings/RuntimeSettings.module.css')),
+)
 assert('子代理页与调度文案存在', i18n.includes('subagentsTab: "子代理"') && i18n.includes('subagentsMaxConcurrentRuns'))
 assert('英文键集同步', i18n.includes('subagentsTab: "Subagents"'))
 

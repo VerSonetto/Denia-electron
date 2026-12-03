@@ -120,6 +120,8 @@
   color: var(--label-secondary);
 }
 .composer-context-item-text { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.composer-context-item.selected { color: var(--label-primary); }
+.composer-context-check { display: inline-flex; flex: none; align-items: center; margin-left: auto; color: var(--accent); }
 .composer-context-label { color: var(--label-primary); font-weight: 500; overflow-wrap: anywhere; line-height: 1.4; }
 .composer-context-detail { color: var(--label-tertiary); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .composer-context-item:not(:disabled):hover,

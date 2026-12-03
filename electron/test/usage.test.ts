@@ -277,6 +277,70 @@ test('usage: a torn line and a concatenated line do not lose the rest', () => {
   }
 })
 
+test('usage: the fold cache survives a restart and only reads appended bytes', () => {
+  const home = tempHome('denia-usage-cache-')
+  try {
+    const store = new SessionStore(home)
+    const id = session(store, home)
+    const base = Date.now()
+    request(store, id, 1, 1, 'p', 'first', { inputTokens: 10, outputTokens: 1 })
+
+    const index = new UsageIndex(store.sessionsDir)
+    const first = index.snapshot('all', { now: base })
+    assert.equal(first.summary.totalTokens, 11)
+    assert.equal(fs.existsSync(path.join(store.sessionsDir, '.usage-cache.json')), true)
+
+    // A request-context row followed later by its assistant message spans two
+    // scans; the carried model map must still attribute the appended usage.
+    append(store, id, { type: 'request-context', turn: 2, step: 1, provider: 'p', model: 'second' })
+    const mid = index.snapshot('all', { now: base + 5_000 })
+    assert.equal(mid.summary.totalTokens, 11)
+    append(store, id, {
+      type: 'assistant-message',
+      turn: 2,
+      step: 1,
+      blocks: [],
+      usage: { inputTokens: 20, outputTokens: 2 },
+    })
+    const next = index.snapshot('all', { now: base + 10_000 })
+    assert.equal(next.summary.totalTokens, 33)
+    assert.equal(next.models.find((row) => row.model === 'second')?.totalTokens, 22)
+
+    // A fresh index restores the folded rows from disk, then catches up with
+    // the bytes appended after the last persist.
+    append(store, id, {
+      type: 'assistant-message',
+      turn: 3,
+      step: 1,
+      blocks: [],
+      usage: { inputTokens: 5, outputTokens: 1 },
+    })
+    const restarted = new UsageIndex(store.sessionsDir).snapshot('all', { now: base + 20_000 })
+    assert.equal(restarted.summary.totalTokens, 39)
+    assert.equal(restarted.summary.requests, 3)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('usage: a replaced log is re-read instead of counted twice', () => {
+  const home = tempHome('denia-usage-rewrite-')
+  try {
+    const store = new SessionStore(home)
+    const id = session(store, home)
+    request(store, id, 1, 1, 'p', 'm', { inputTokens: 10, outputTokens: 0 })
+    const index = new UsageIndex(store.sessionsDir)
+    assert.equal(index.snapshot('all').summary.totalTokens, 10)
+
+    const file = path.join(store.sessionsDir, id, 'session.jsonl')
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"inputTokens":10', '"inputTokens":3'), 'utf8')
+    const snapshot = index.snapshot('all', { force: true })
+    assert.equal(snapshot.summary.totalTokens, 3)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 /**
  * Rewrite the `time` field of the log's durable records by seq.
  *

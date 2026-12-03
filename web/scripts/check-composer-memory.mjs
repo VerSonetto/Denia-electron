@@ -100,7 +100,7 @@ globalThis.indexedDB = {
 }
 
 const memory = await import(pathToFileURL(output).href)
-const empty = () => ({ text: '', images: [], attachments: [], quotes: [], queue: [] })
+const empty = () => ({ text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] })
 assert.deepEqual(await memory.loadComposer('session:missing'), empty())
 assert.equal(memory.readComposerText('session:missing'), null)
 await assert.rejects(memory.loadComposer('invalid'), /scope/)

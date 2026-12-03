@@ -25,6 +25,7 @@ function sameSnapshot(a: ComposerSnapshot, b: ComposerSnapshot) {
     && sameItems(a.images, b.images)
     && sameItems(a.attachments, b.attachments)
     && sameItems(a.quotes, b.quotes)
+    && sameItems(a.knowledge ?? [], b.knowledge ?? [])
     && sameItems(a.queue, b.queue)
 }
 
@@ -33,7 +34,7 @@ function sameItems<T>(a: T[], b: T[]) {
 }
 
 function emptySnapshot(): ComposerSnapshot {
-  return { text: '', images: [], attachments: [], quotes: [], queue: [] }
+  return { text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] }
 }
 
 export function useComposerPersistence({ scope, snapshot, restore, onError }: Options) {

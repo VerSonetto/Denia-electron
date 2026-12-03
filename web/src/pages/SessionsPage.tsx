@@ -27,6 +27,7 @@ import { flushSync } from 'react-dom'
 import { addSessionLocal, ensureSession, getActiveProject, markStarted, notify, refreshList, markCompacting, setActiveId, setRunningStatus, useCatalogTick, useCompactingFor, useRunningFor, useProjects, useSessions } from '../appStore';
 import { t } from '../i18n';
 import { ensureFollowing, invalidateSession } from '../sessionStreams';
+import { subscribeServerEvents } from '../serverEvents';
 import { subagentModelLabel, subagentSnapshotFacts, subagentSnapshotText } from '../sessionDisplay';
 import type { TranscriptNode } from '../fold';
 import type { TrajectoryQuote } from '../trajectory';
@@ -59,7 +60,7 @@ import { RuntimePanel } from '../components/RuntimePanel';
 import { GoalBar } from '../components/GoalBar';
 import { QueuedMessagePanel } from '../components/QueuedMessagePanel';
 import { ConversationAxis } from '../components/ConversationAxis';
-import type { AskAnswer, PendingAttachment, QueuedMessage, SessionSummary, UserMessagePreview, ProjectRecord } from '../types';
+import type { AskAnswer, KnowledgeBaseView, KnowledgeSelection, PendingAttachment, QueuedMessage, SessionSummary, UserMessagePreview, ProjectRecord } from '../types';
 
 export default function SessionsPage({
   activeId,
@@ -332,8 +333,36 @@ export default function SessionsPage({
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   // 轨迹引用(芯片挂在输入框上方,随消息以 injected 上下文注入)。
   const [trajQuotes, setTrajQuotes] = useState<TrajectoryQuote[]>([])
-  const composerSnapshotRef = useRef<ComposerSnapshot>({ text: '', images: [], attachments: [], quotes: [], queue: [] })
+  // 本轮选择的知识库:随草稿/队列持久化,发送时只把 id 交给服务端。
+  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseView[]>([])
+  const [selectedKnowledge, setSelectedKnowledge] = useState<KnowledgeSelection[]>([])
+  const composerSnapshotRef = useRef<ComposerSnapshot>({ text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] })
   const composerReadyRef = useRef(false)
+  useEffect(() => {
+    let disposed = false
+    const load = () => {
+      void api.getKnowledgeBases()
+        .then(({ bases }) => {
+          if (disposed) return
+          setKnowledgeBases(bases)
+          setSelectedKnowledge((previous) => previous.flatMap((entry) => {
+            const base = bases.find((candidate) => candidate.id === entry.id)
+            return base ? [{ id: base.id, name: base.name }] : []
+          }))
+        })
+        .catch(() => {
+          /* the picker shows an empty list; the settings page owns errors */
+        })
+    }
+    load()
+    const unsubscribe = subscribeServerEvents((type) => {
+      if (type === 'knowledge-updated') load()
+    })
+    return () => {
+      disposed = true
+      unsubscribe()
+    }
+  }, [])
   // postMessage 镜像:每渲染重赋(赋值处在 postMessage 定义之后),
   // 队列自动发送 effect 与立即发送读它拿最新闭包。
   const postMessageRef = useRef<PostMessageFn>(async () => false)
@@ -348,6 +377,7 @@ export default function SessionsPage({
   } = useMessageQueue({
     activeId, running, composerReadyRef, composerScope, postMessageRef, composerSnapshotRef,
     runningRef, mountedRef, applyDraft, promptRef, setPastedImages, setAttachments, setTrajQuotes,
+    selectedKnowledge, setSelectedKnowledge,
     pastedImages, attachments, trajQuotes, setPendingMessages,
   })
   const { rewindReq, setRewindReq, handleRewind, confirmRewind } = useSessionRewind({
@@ -367,8 +397,9 @@ export default function SessionsPage({
     onRewound: () => setTranscriptReloadTick((tick) => tick + 1),
   })
   const composerSnapshot = useMemo<ComposerSnapshot>(() => ({
-    text: prompt, images: pastedImages, attachments, quotes: trajQuotes, queue: queuedMessages,
-  }), [prompt, pastedImages, attachments, trajQuotes, queuedMessages])
+    text: prompt, images: pastedImages, attachments, quotes: trajQuotes,
+    knowledge: selectedKnowledge, queue: queuedMessages,
+  }), [prompt, pastedImages, attachments, trajQuotes, selectedKnowledge, queuedMessages])
   composerSnapshotRef.current = composerSnapshot
   const { ready: composerReady, flush: flushComposer } = useComposerPersistence({
     scope: composerScope,
@@ -378,6 +409,7 @@ export default function SessionsPage({
       setPastedImages(saved.images)
       setAttachments(saved.attachments)
       setTrajQuotes(saved.quotes)
+      setSelectedKnowledge(saved.knowledge ?? [])
       setQueuedMessages(saved.queue)
     },
     onError: (message) => notify('err', message),
@@ -681,7 +713,7 @@ export default function SessionsPage({
   const handleLoopContinue = useCallback(() => {
     // 死循环保护提示行的「继续」:程序化发送继续消息。
     void postMessageRef.current('继续', {
-      clearInput: false, payload: { images: [], attachments: [], quotes: [] },
+      clearInput: false, payload: { images: [], attachments: [], quotes: [], knowledge: [] },
     })
   }, [])
 
@@ -725,6 +757,7 @@ export default function SessionsPage({
     setPastedImages([])
     setAttachments([])
     setTrajQuotes([])
+    setSelectedKnowledge([])
   }
 
   /**
@@ -775,6 +808,7 @@ export default function SessionsPage({
     const outgoingImages = options?.payload?.images ?? pastedImages
     const outgoingAttachments = options?.payload?.attachments ?? attachments
     const outgoingQuotes = options?.payload?.quotes ?? trajQuotes
+    const outgoingKnowledge = options?.payload?.knowledge ?? selectedKnowledge
     // 正文兜底:后端拒绝空 prompt,而纯图片/纯附件/纯引用的消息本身合法。
     // 只在确实无正文时造一句占位文案,用户写过的字一律原样保留。
     const outgoingText =
@@ -904,6 +938,9 @@ export default function SessionsPage({
         files: uploadedPaths,
         quoted,
         skills: skillNames.length > 0 ? skillNames : undefined,
+        knowledgeBaseIds: outgoingKnowledge.length > 0
+          ? outgoingKnowledge.map((entry) => entry.id)
+          : undefined,
         source: options?.source ?? 'user',
       })
       // 发送成功后立即打开 follow,收流式增量;不要等 running SSE 才建连。
@@ -924,7 +961,7 @@ export default function SessionsPage({
     } finally {
       if (createdId) {
         try {
-          const empty: ComposerSnapshot = { text: '', images: [], attachments: [], quotes: [], queue: [] }
+          const empty: ComposerSnapshot = { text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] }
           const retained = ok ? empty : composerSnapshotRef.current
           await saveComposer(`session:${createdId}`, retained)
           if (mountedRef.current) {
@@ -935,7 +972,7 @@ export default function SessionsPage({
           if (mountedRef.current) go(createdId, activeProject?.id)
         } catch (error) { notify('err', String(error)) }
       } else if (ok && options?.clearInput !== false && !mountedRef.current && composerScope) {
-        await saveComposer(composerScope, { ...composerSnapshotRef.current, text: '', images: [], attachments: [], quotes: [] })
+        await saveComposer(composerScope, { ...composerSnapshotRef.current, text: '', images: [], attachments: [], quotes: [], knowledge: [] })
       }
       sendingRef.current = false
       setSending(false)
@@ -998,7 +1035,7 @@ export default function SessionsPage({
    */
   const guideQueued = async (message: QueuedMessage) => {
     if (!activeId) return
-    const textOnly = !message.images && !message.attachments && !message.quotes
+    const textOnly = !message.images && !message.attachments && !message.quotes && !message.knowledge?.length
     if (runningRef.current && textOnly) {
       try {
         await api.steerSession(activeId, { id: message.id, prompt: message.text })
@@ -1124,10 +1161,12 @@ export default function SessionsPage({
         quotes={trajQuotes}
         images={pastedImages}
         attachments={attachments}
+        knowledge={selectedKnowledge}
         onEditQuote={quoteScope ? quote => setQuoteDialog({ kind: 'edit', quote, scope: quoteScope }) : undefined}
         onRemoveQuote={(id) => setTrajQuotes((previous) => previous.filter((q) => q.id !== id))}
         onRemoveImage={(index) => setPastedImages((previous) => previous.filter((_, i) => i !== index))}
         onRemoveAttachment={(index) => setAttachments((previous) => previous.filter((_, i) => i !== index))}
+        onRemoveKnowledge={(id) => setSelectedKnowledge((previous) => previous.filter((entry) => entry.id !== id))}
       />
       <ComposerEditor
         promptScrollRef={promptScrollRef}
@@ -1184,6 +1223,12 @@ export default function SessionsPage({
         filesAvailable={activeSession?.cwd_alive !== false}
         activeId={activeId}
         sessions={sessions}
+        knowledgeBases={knowledgeBases}
+        selectedKnowledgeIds={selectedKnowledge.map((entry) => entry.id)}
+        onToggleKnowledge={(base) => setSelectedKnowledge((previous) =>
+          previous.some((entry) => entry.id === base.id)
+            ? previous.filter((entry) => entry.id !== base.id)
+            : [...previous, { id: base.id, name: base.name }])}
         showAttachRow={showAttachRow}
         permission={permission}
         permissionBusy={permissionBusy}

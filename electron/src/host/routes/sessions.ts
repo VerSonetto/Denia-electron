@@ -7,6 +7,7 @@ import type { SessionDriver } from '../../agent/loop.ts'
 import type { CompletionLifecycle } from '../../agent/lifecycle.ts'
 import { presetSettings } from '../../agent/presets.ts'
 import { contextWindowOf, estimatePressure } from '../../agent/prefix.ts'
+import type { KnowledgeRuntime } from '../../knowledge/runtime.ts'
 import { scheduleSessionTitle } from '../../agent/session-title.ts'
 import { findProvider, type AppConfig } from '../../config.ts'
 import { legacyModeOf, presetState, stateFromLegacy } from '../../core/permission.ts'
@@ -51,6 +52,7 @@ export interface SessionsApiContext {
   approvalChannel: ServerApprovalBridge | undefined
   askChannel: ServerAskBridge | undefined
   goalRuntime: GoalRuntime
+  knowledge: KnowledgeRuntime
   config: () => AppConfig
   broadcast: (event: { type: string; [key: string]: unknown }) => void
   runningSessionIds: () => string[]
@@ -78,6 +80,7 @@ export async function handleSessionsApi(
     approvalChannel,
     askChannel,
     goalRuntime,
+    knowledge,
     config,
     broadcast,
     runningSessionIds,
@@ -259,11 +262,25 @@ export async function handleSessionsApi(
                 .filter((name) => name !== ''),
             )]
           : []
+        const knowledgeBaseIds = Array.isArray(body.knowledgeBaseIds)
+          ? [...new Set(
+              body.knowledgeBaseIds
+                .filter((baseId): baseId is string => typeof baseId === 'string')
+                .map((baseId) => baseId.trim())
+                .filter((baseId) => baseId !== ''),
+            )]
+          : []
+        const missingKnowledge = knowledgeBaseIds.filter((baseId) => !knowledge.store.base(baseId))
+        if (missingKnowledge.length > 0) {
+          apiError(res, 400, 'knowledge/not-found', `知识库不存在：${missingKnowledge.join(', ')}`)
+          return
+        }
         // Another request may have started a turn while readJson was awaiting the body.
         if (driver.isRunning(sessionId)) {
           apiError(res, 409, 'session/running', '上一轮还在运行,请先等待或取消')
           return
         }
+        knowledge.beginTurn(sessionId, knowledgeBaseIds, prompt)
         void driver.startTurn(sessionId, prompt, {
           ...(selection ? { selection } : {}),
           ...(images.length > 0 ? { images } : {}),

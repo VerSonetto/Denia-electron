@@ -1,0 +1,38 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+body { display: grid; place-items: center; }
+#pet {
+  width: min(100vmin, 192px); aspect-ratio: 1; padding: 0; border: 0; border-radius: 0;
+  appearance: none; background: transparent; cursor: grab; user-select: none; touch-action: none;
+}
+#pet:focus-visible { outline: 2px dashed #c09563; outline-offset: -3px; }
+#pet:active { cursor: grabbing; }
+.pose, .pose img, .expression { display: block; width: 100%; height: 100%; pointer-events: none; }
+.pose { position: relative; animation: breathe 2.8s steps(1, end) infinite; }
+[data-style="pixel"] .pose img { image-rendering: pixelated; }
+.expression { position: absolute; inset: 0; }
+.lids, .hearts, .snooze { opacity: 0; }
+[data-mood="idle"] .lids { animation: blink 5.4s steps(1, end) infinite; }
+[data-mood="happy"] .pose { animation: hop 380ms steps(1, end) 2; }
+[data-mood="happy"] :is(.hearts, .lids), [data-mood="asleep"] :is(.snooze, .lids) { opacity: 1; }
+[data-mood="asleep"] .pose { animation: drowse 3s steps(1, end) infinite; }
+[data-mood="carried"] .pose { animation: none; transform: translateY(-4.16667%); }
+@keyframes breathe { 55%, 75% { transform: translateY(-2.08333%); } 85% { transform: none; } }
+@keyframes blink { 94% { opacity: 1; } 97% { opacity: 0; } }
+@keyframes hop { 25% { transform: translateY(-4.16667%); } 70% { transform: translateY(-2.08333%); } }
+@keyframes drowse { 0%, 100% { transform: translateY(2.08333%); } 55% { transform: translateY(4.16667%); } }
+#pet:not([data-preset="inkling"]) .expression { display: none; }
+[data-style="smooth"] .pose { animation: drift 3.8s ease-in-out infinite alternate; }
+[data-style="smooth"][data-mood="happy"] .pose { animation: breach .65s ease-out; }
+[data-style="smooth"][data-mood="asleep"] .pose { animation-duration: 6s; }
+[data-style="smooth"][data-mood="carried"] .pose { animation: none; transform: rotate(-7deg); }
+@keyframes drift { from { transform: translateY(1.2%) rotate(-2deg); } to { transform: translateY(-2%) rotate(2deg); } }
+@keyframes breach { 35% { transform: translateY(-5%) rotate(-8deg); } 72% { transform: rotate(3deg); } }
+@media (prefers-reduced-motion: reduce) { #pet .pose, #pet .lids { animation: none; transform: none; } }
+#notice { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 6px); border: 2px solid #332f46; padding: 3px 6px; background: #fff0c9; color: #30293c; font: 600 12px/1.25 system-ui, sans-serif; text-align: center; cursor: pointer; box-shadow: 2px 2px #716680; }
+#notice::after { content: ''; position: absolute; bottom: -5px; left: 55%; width: 5px; height: 3px; background: #332f46; }
+#notice[data-kind=failed] { background: #ffd9cf; }
+#notice:focus-visible { outline: 2px solid #75511e; outline-offset: -4px; }
+#pet[data-style="smooth"] + #notice { border: 1px solid #658599; border-radius: 12px; background: #f4faf6; color: #304d62; box-shadow: 0 2px 4px #314d6038; }
+#pet[data-style="smooth"] + #notice::after { display: none; }
+#pet[data-style="smooth"] + #notice[data-kind="failed"] { background: #fff0e9; }

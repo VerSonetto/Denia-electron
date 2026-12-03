@@ -7,9 +7,9 @@ export const SETTINGS_TABS = [
   'models',
   'usage',
   'memory',
+  'knowledge',
   'channels',
   'remote',
-  'runtime',
   'appearance',
 ] as const
 

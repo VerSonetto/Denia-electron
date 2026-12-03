@@ -11,6 +11,7 @@ import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, shell } from 'el
 import type { WebContents } from 'electron'
 
 import { startHost } from './host/server.ts'
+import { attachDesktopPet } from './desktop-pet/controller.ts'
 
 // Windows 按 AppUserModelID 归属窗口和任务栏图标。这个 ID 必须与安装器写进
 // 开始菜单快捷方式的那个一致,而且要在任何窗口创建之前设好,否则任务栏和
@@ -225,6 +226,8 @@ async function main(): Promise<void> {
 
   // Dev mode: the Vite server proxies /api to DENIA_API_URL (see web/vite.config.ts).
   const uiUrl = process.env.DENIA_WEB_URL?.trim() || host.baseUrl
+  const petPage = path.join(app.isPackaged ? webDist() : path.resolve(import.meta.dirname, '../../web/public'), 'desktop-pet', 'index.html')
+  attachDesktopPet(mainWindow, host.home, uiUrl, petPage, host.store)
   try {
     await mainWindow.loadURL(uiUrl)
   } catch (error) {

@@ -144,7 +144,8 @@ export async function handleIntegrationsApi(
       apiError(res, 400, 'usage/bad-range', `未知的统计区间: ${requested}`)
       return true
     }
-    json(res, 200, ctx.usage.snapshot(requested ?? '30d'))
+    const force = url.searchParams.get('refresh') === '1'
+    json(res, 200, ctx.usage.snapshot(requested ?? '30d', { force }))
     return true
   }
   if (pathname === '/api/update/check' && method === 'GET') {

@@ -273,41 +273,138 @@
 .keyValueWrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.keyOptional {
-  font-size: 11.5px;
-  color: var(--label-caption);
+  gap: 8px;
 }
 
 .keyViewRow {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  min-width: 0;
 }
 
 .keyViewRow input {
   flex: 1;
+  min-width: 0;
+}
+
+/* 右侧给悬浮操作留位:密钥文本会在这个位置之前就省略/裁切。 */
+.keyViewRow input.keyInput {
+  padding-right: 116px;
+  text-overflow: ellipsis;
+}
+
+.keyViewRow input[readonly] {
+  cursor: default;
+}
+
+/* 三个操作按钮常态隐藏,悬停输入框或键盘聚焦时才浮出来。 */
+.keyActions {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-l1);
+  border-radius: 9px;
+  background: var(--bg-layer-2);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%) translateX(4px);
+  transition: opacity 0.14s var(--ease), transform 0.14s var(--ease);
+}
+
+.keyViewRow:hover .keyActions,
+.keyViewRow:focus-within .keyActions {
+  opacity: 1;
+  transform: translateY(-50%);
+}
+
+.keyViewRow:hover .keyActions .keyViewBtn,
+.keyViewRow:focus-within .keyActions .keyViewBtn {
+  pointer-events: auto;
 }
 
 .keyViewBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 28px;
   flex: none;
-  border: 1px solid var(--border-l2);
+  border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--label-secondary);
   cursor: pointer;
+  pointer-events: none;
+  transition: background 0.12s var(--ease), color 0.12s var(--ease);
 }
 
-.keyViewBtn:hover {
+.keyViewBtn:hover:not(:disabled) {
   color: var(--label-primary);
-  border-color: var(--border-l3);
+  background: var(--hover-fill);
+}
+
+.keyViewBtn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.keyViewBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.keyViewBtn[aria-pressed='true'] {
+  color: var(--label-primary);
+  background: var(--hover-fill);
+}
+
+.keyMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.keyMetaText {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--label-caption);
+}
+
+.keyMetaActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.keyTextBtn {
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--label-secondary);
+  font-size: 12px;
+  font-family: inherit;
+  padding: 5px 7px;
+  cursor: pointer;
+  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+}
+
+.keyTextBtn:hover {
+  color: var(--label-primary);
+  background: var(--hover-fill);
+}
+
+.keyTextBtn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .keyWarn {
@@ -382,5 +479,17 @@
 
   .gridTwo {
     grid-template-columns: 1fr;
+  }
+}
+
+/* 触屏没有 hover:操作按钮常驻,否则无法发现。 */
+@media (hover: none) {
+  .keyActions {
+    opacity: 1;
+    transform: translateY(-50%);
+  }
+
+  .keyActions .keyViewBtn {
+    pointer-events: auto;
   }
 }

@@ -1,4 +1,4 @@
-import type { PastedImage, PendingAttachment, QueuedMessage } from './types'
+import type { KnowledgeSelection, PastedImage, PendingAttachment, QueuedMessage } from './types'
 import { isPendingAttachment } from './types'
 import type { TrajectoryQuote } from './trajectory'
 
@@ -7,6 +7,8 @@ export interface ComposerSnapshot {
   images: PastedImage[]
   attachments: PendingAttachment[]
   quotes: TrajectoryQuote[]
+  /** Knowledge bases selected for the next message. */
+  knowledge: KnowledgeSelection[]
   queue: QueuedMessage[]
 }
 
@@ -26,7 +28,7 @@ function checkScope(scope: string) {
 }
 
 function emptyComposer(): ComposerSnapshot {
-  return { text: '', images: [], attachments: [], quotes: [], queue: [] }
+  return { text: '', images: [], attachments: [], quotes: [], knowledge: [], queue: [] }
 }
 
 function readTextBackup(scope: string): { text: string; revision: number } | null {
@@ -84,6 +86,10 @@ function validateSnapshot(snapshot: ComposerSnapshot) {
     || !Array.isArray(snapshot.quotes) || !Array.isArray(snapshot.queue)) {
     throw new Error('Invalid composer snapshot')
   }
+  // Drafts written before knowledge bases existed have no `knowledge` field.
+  if (!Array.isArray(snapshot.knowledge)) snapshot.knowledge = []
+  snapshot.knowledge = snapshot.knowledge.filter((entry) =>
+    entry && typeof entry.id === 'string' && typeof entry.name === 'string')
   // 草稿来自 IndexedDB，旧版本存的是 File 句柄（刷新后本来也拿不到内容）。
   // 恢复时只保留带绝对路径的附件：发出去才算数，宁可少显示也不要在发送时才失败。
   // 队列里的排队消息带同一套载荷，同样要洗一遍。

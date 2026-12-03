@@ -230,6 +230,17 @@ export function IconEye(props: IconProps) {
   )
 }
 
+/** 闭眼:表示密钥正以明文显示,再点一次隐藏。 */
+export function IconEyeOff(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M1.8 8S3.7 4 8 4s6.2 4 6.2 4-1.9 4-6.2 4-6.2-4-6.2-4Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <circle cx="8" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.2" />
+      <path d="m2.4 13.6 11.2-11.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </Svg>
+  )
+}
+
 /** 铅笔:项目写入权限。 */
 export function IconPencil(props: IconProps) {
   return (
@@ -1036,6 +1047,38 @@ export function IconJobOutput(props: IconProps) {
   )
 }
 
+
+/** Knowledge base: an open book with a page marker. */
+export function IconToolKnowledge(props: IconProps) {
+  return (
+    <StrokeSvg {...props}>
+      <path d="M8 3.4C6.7 2.6 4.9 2.3 2.75 2.6v9.15c2.15-.3 3.95-.05 5.25.75 1.3-.8 3.1-1.05 5.25-.75V2.6C11.1 2.3 9.3 2.6 8 3.4Z" />
+      <path d="M8 3.4v9.1M4.5 5.5h1.5M4.5 7.5h1.5M10 5.5h1.5M10 7.5h1.5" />
+    </StrokeSvg>
+  )
+}
+
+/** Knowledge search: a book plus a magnifying glass. */
+export function IconToolKnowledgeSearch(props: IconProps) {
+  return (
+    <StrokeSvg {...props}>
+      <path d="M8 3.4C6.7 2.6 4.9 2.3 2.75 2.6v8.1c2.15-.3 3.95-.05 5.25.75 1.3-.8 3.1-1.05 5.25-.75V2.6C11.1 2.3 9.3 2.6 8 3.4Z" />
+      <path d="M8 3.4v7.2" />
+      <circle cx="11.4" cy="10.4" r="2.1" />
+      <path d="m12.9 11.9 1.35 1.35" />
+    </StrokeSvg>
+  )
+}
+
+/** Knowledge read: an open book with text lines. */
+export function IconToolKnowledgeRead(props: IconProps) {
+  return (
+    <StrokeSvg {...props}>
+      <path d="M8 3.4C6.7 2.6 4.9 2.3 2.75 2.6v9.15c2.15-.3 3.95-.05 5.25.75 1.3-.8 3.1-1.05 5.25-.75V2.6C11.1 2.3 9.3 2.6 8 3.4Z" />
+      <path d="M8 3.4v9.1M4.6 5.4h1.4M4.6 7.2h1.4M4.6 9h1.4M10 5.4h1.4M10 7.2h1.4M10 9h1.4" />
+    </StrokeSvg>
+  )
+}
 
 export function IconToolSkill(props: IconProps) {
   return (

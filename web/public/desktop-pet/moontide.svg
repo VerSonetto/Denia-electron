@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-labelledby="name">
+  <title id="name">月汐 · Moontide</title>
+  <defs>
+    <linearGradient id="pearl" x1=".3" y1="0" x2=".68" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#fffbee"/><stop offset=".48" stop-color="#e0f4ef"/><stop offset=".78" stop-color="#a2d3d9"/><stop offset="1" stop-color="#81a9c5"/></linearGradient>
+    <linearGradient id="flipper" x2=".85" y2="1"><stop stop-color="#d1ebe6"/><stop offset=".65" stop-color="#91bfcd"/><stop offset="1" stop-color="#798cae"/></linearGradient>
+    <linearGradient id="gold" x2=".35" y2="1"><stop stop-color="#fff4b9"/><stop offset="1" stop-color="#ecae68"/></linearGradient>
+    <radialGradient id="blush"><stop stop-color="#ef9fa4" stop-opacity=".82"/><stop offset="1" stop-color="#efb1b2" stop-opacity="0"/></radialGradient>
+    <path id="whale" d="M16 91c-5-24 11-45 35-49 22-4 39 8 50 23 6 8 11 13 16 12 5-1 9-8 10-16-10-3-16-11-16-21 10 1 16 6 19 13 3-13 11-22 23-25 2 12-4 26-16 34 1 25-9 43-29 53-16 8-43 13-62 6-16-5-27-16-30-30Z"/>
+    <clipPath id="skin"><use href="#whale"/></clipPath>
+    <path id="spark" d="M0-5Q.6-.8 4 0 .7.7 0 5-.7.8-4 0-.7-.7 0-5Z"/>
+    <g id="portrait" stroke-linecap="round" stroke-linejoin="round">
+      <!-- The little moon balances on her forehead like a dropped pearl. -->
+      <path d="M58 13c-9 10-5 22 6 25 6 1 11-1 15-5-2 10-12 16-22 12-10-4-14-15-9-24 2-4 6-7 10-8Z" fill="url(#gold)" stroke="#9e795f" stroke-width="1.7"/>
+      <path d="M49 27c-1 6 2 11 7 14" fill="none" stroke="#fff6d3" stroke-width="2"/>
+      <use href="#spark" x="69" y="19" fill="#eab97c"/><circle cx="77" cy="25" r="1.6" fill="#dcb991"/>
+      <path d="M51 111c-6 7-11 14-9 18 4 4 18-3 25-12" fill="url(#flipper)" stroke="#56788e" stroke-width="2.5"/>
+      <use href="#whale" fill="url(#pearl)" stroke="#486a80" stroke-width="3"/>
+      <g clip-path="url(#skin)">
+        <path d="M12 94c7 10 20 11 33 9 17-3 24 8 42 7 19-2 33-9 46-23-9 28-49 48-85 36-20-6-33-15-36-29Z" fill="#fff8e7" opacity=".68"/>
+        <path d="M22 66q7-15 23-18M50 47l4-.5" fill="none" stroke="#fffef5" stroke-width="3"/>
+        <path d="M115 45q7 3 11 10m8-3q5-13 14-18" fill="none" stroke="#fffaf0" stroke-width="2" opacity=".8"/>
+        <ellipse cx="50" cy="89" rx="9" ry="5" fill="url(#blush)"/>
+        <path d="M16 90q7 7 14 2" fill="none" stroke="#62808a" stroke-width="2.4"/>
+        <g fill="#fff9dd"><use href="#spark" x="91" y="75"/><circle cx="97" cy="82" r="1.7"/><circle cx="89" cy="85" r="1.1"/></g>
+      </g>
+      <path d="M69 99c8 1 10 9 16 14 5 5 12 8 19 10-5 6-17 8-27 2-8-5-12-13-11-20" fill="url(#flipper)" stroke="#57778f" stroke-width="2.5"/>
+      <path d="M73 107q5 12 18 16" fill="none" stroke="#e9f5ee" stroke-width="2" opacity=".85"/>
+    </g>
+  </defs>
+  <style>
+    .smile,.dream { display:none }
+    #happy:target ~ .smile,#asleep:target ~ .dream { display:inline }
+    #happy:target ~ .awake,#asleep:target ~ .awake { display:none }
+  </style>
+  <g id="happy"/><g id="asleep"/>
+  <use href="#portrait"/>
+  <g class="awake"><ellipse cx="43" cy="80" rx="4.2" ry="5.1" fill="#344c65"/><circle cx="42" cy="78.2" r="1.45" fill="#fff8e9"/></g>
+  <g class="smile"><path d="M37 81q5-8 11-1" fill="none" stroke="#40546b" stroke-width="2.8" stroke-linecap="round"/><path d="M25 40c-10-5-7-13-2-11 2 0 3 2 3 3 2-4 6-5 8-2 2 3-2 7-9 10Z" fill="#efa3a8"/><use href="#spark" x="37" y="25" fill="#f0bd82"/></g>
+  <g class="dream"><path d="M37 80q5 5 11-1" fill="none" stroke="#51657d" stroke-width="2.5" stroke-linecap="round"/><g fill="#e1f4f6" fill-opacity=".88" stroke="#819db1" stroke-width="1.4"><circle cx="17" cy="75" r="3"/><circle cx="12" cy="63" r="4.8"/></g></g>
+</svg>

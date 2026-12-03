@@ -1867,6 +1867,15 @@ button.btn.form-action {
   object-fit: cover;
 }
 
+.knowledge-chip {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border-l2));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-layer-1));
+}
+
+.knowledge-chip svg {
+  color: var(--accent);
+}
+
 .att-name {
   overflow: hidden;
   text-overflow: ellipsis;

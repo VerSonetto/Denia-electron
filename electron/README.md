@@ -62,8 +62,7 @@ HTTP/SSE 与宿主通信，因此宿主在进程内起一个本地 HTTP 服务�
   管生命周期、WebSocket 双向传字节；回滚缓冲、重连 replay、尺寸同步、
   退出码、32 个上限，服务端代答 shell 的光标位置查询
 - **Electron 壳**：主进程起宿主，窗口加载 UI
-- **窗口**：无边框自绘标题栏；`preload.cjs` 只暴露最小化 / 最大化 / 关闭与
-  最大化状态，拖动走 `-webkit-app-region`，最大化状态由主进程窗口事件回推
+- **窗口**：无边框自绘标题栏支持最小化、最大化、关闭与原生拖动。桌面端的「设置 → 外观」可开启像素桌宠；它使用独立的透明置顶窗口，本机偏好存放在 `<home>/desktop-pet.json`。
 
 尚未迁移：渠道（微信 / QQ Bot）；真实 OS 沙箱仍未实现（只读档靠命令
 证明 + 工具层路径限制兜底）。渠道端点返回空状态或 501，不影响已迁移的能力。
@@ -163,8 +162,10 @@ npm start
 ```
 
 开发模式用 `npm run dev`：它会构建宿主、启动 Vite（默认 5173）并让窗口加载
-Vite 地址，前端热更新直接生效。`DENIA_VITE_PORT` 可换 Vite 端口，
-`DENIA_WEB_URL` 可复用已有前端地址；宿主端口由 `DENIA_PORT` 决定，默认 43655。
+Vite 地址，前端热更新直接生效。`electron/src` 内的主进程 / preload 改动会自动
+重建并重启 Electron；`web/public` 静态资源改动也会重启；`web/src` 走 Vite HMR。
+`DENIA_VITE_PORT` 可换 Vite 端口，`DENIA_WEB_URL` 可复用已有前端地址；宿主端口由
+`DENIA_PORT` 决定，默认 43655。
 
 宿主默认监听 `127.0.0.1:43655`，home 为 `~/.denia`；项目注册表首次启动会把旧的 `workspaces.json` 迁移为 `projects.json`。可用环境变量覆盖：
 

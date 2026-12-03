@@ -4,8 +4,8 @@ import type { MentionCandidate } from '../api'
 import { isSessionInReferenceScope } from '../features/conversation/composerContext'
 import { sessionDisplayTitle } from '../sessionDisplay'
 import { t } from '../i18n'
-import type { SessionSummary } from '../types'
-import { ChatCircleText, ClipboardText, FileText, FolderOpen, MagnifyingGlass, Paperclip, Plus, Target, Terminal, X } from '@phosphor-icons/react'
+import type { KnowledgeBaseView, SessionSummary } from '../types'
+import { Books, ChatCircleText, Check, ClipboardText, FileText, FolderOpen, MagnifyingGlass, Paperclip, Plus, Target, Terminal, X } from '@phosphor-icons/react'
 import { PanePopover } from './PanePopover'
 import './ComposerContextMenu.css'
 
@@ -17,17 +17,20 @@ export interface ComposerContextMenuProps {
   projectId?: string | null
   activeId: string | null
   sessions: SessionSummary[]
+  knowledgeBases?: KnowledgeBaseView[]
+  selectedKnowledgeIds?: string[]
   commands: Array<{ name: string; label: string; description: string }>
   onOpen(): void
   onUpload(): void
   onFile(candidate: MentionCandidate): void
   onSession(session: SessionSummary, signal: AbortSignal): Promise<void>
+  onToggleKnowledge?: (base: KnowledgeBaseView) => void
   onCommand(name: string): void
 }
 
 interface MenuItem {
   key: string
-  kind: 'upload' | 'command' | 'file' | 'session' | 'retry'
+  kind: 'upload' | 'command' | 'file' | 'session' | 'knowledge' | 'retry'
   label: string
   detail?: string
   icon: ReactNode
@@ -35,6 +38,7 @@ interface MenuItem {
   path?: string
   sessionId?: string
   command?: string
+  selected?: boolean
 }
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
@@ -196,6 +200,23 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
       }
     },
   }))
+  const selectedKnowledge = new Set(props.selectedKnowledgeIds ?? [])
+  const knowledgeItems: MenuItem[] = (props.knowledgeBases ?? [])
+    .filter(base => !needle || [base.name, ...base.sources.map(source => source.title)]
+      .some(text => text.toLocaleLowerCase().includes(needle)))
+    .map(base => ({
+      key: `knowledge:${base.id}`, kind: 'knowledge' as const,
+      label: base.name,
+      detail: t('contextKnowledgeDetail', {
+        documents: base.documentCount,
+        sources: base.sources.length,
+      }),
+      icon: <Books size={20} weight="duotone" />,
+      selected: selectedKnowledge.has(base.id),
+      select: () => {
+        if (canSelect()) props.onToggleKnowledge?.(base)
+      },
+    }))
   const sessionItems: MenuItem[] = sessions.filter(session => session.id !== activeId
     && isSessionInReferenceScope(session, projectId, projectPath)
     && (!needle || [sessionDisplayTitle(session), session.title, session.id, session.excerpt]
@@ -215,7 +236,13 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
     key: 'session-retry', kind: 'retry', label: t('contextRetry'), icon: <ChatCircleText size={20} weight="duotone" />,
     select: () => { void pickSession(sessionError.session) },
   } : null
-  const items = [...additions, ...(fileRetry ? [fileRetry] : fileItems), ...(sessionRetry ? [sessionRetry] : []), ...sessionItems]
+  const items = [
+    ...additions,
+    ...(fileRetry ? [fileRetry] : fileItems),
+    ...(sessionRetry ? [sessionRetry] : []),
+    ...sessionItems,
+    ...knowledgeItems,
+  ]
   const stableIndex = items.findIndex(item => item.key === activeKey)
   const selectedIndex = stableIndex >= 0 ? stableIndex
     : Math.min(navigationRef.current.key === activeKey ? navigationRef.current.index : 0, items.length - 1)
@@ -251,10 +278,12 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
   }
 
   const renderItem = (item: MenuItem) => <button
-    key={item.key} id={itemId(item.key)} type="button" role="menuitem"
-    className="composer-context-item" disabled={pending !== null}
+    key={item.key} id={itemId(item.key)} type="button"
+    className={`composer-context-item${item.selected ? ' selected' : ''}`} disabled={pending !== null}
     data-context-item={item.kind} data-context-path={item.path} data-context-session={item.sessionId}
     data-context-command={item.command} data-kb={selectedKey === item.key ? 'true' : 'false'}
+    aria-checked={item.kind === 'knowledge' ? Boolean(item.selected) : undefined}
+    role={item.kind === 'knowledge' ? 'menuitemcheckbox' : 'menuitem'}
     onFocus={() => setActiveKey(item.key)} onMouseEnter={() => { if (!pending) setActiveKey(item.key) }}
     onClick={item.select}
   >
@@ -262,6 +291,7 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
     <span className="composer-context-item-text"><span className="composer-context-label">{item.label}</span>
       {item.detail && <span className="composer-context-detail">{item.detail}</span>}
     </span>
+    {item.selected && <span className="composer-context-check" aria-hidden="true"><Check size={14} weight="bold" /></span>}
   </button>
 
   return <>
@@ -337,6 +367,12 @@ export function ComposerContextMenu(props: ComposerContextMenuProps) {
               {sessionRetry && renderItem(sessionRetry)}</>}
             {pending !== null && <p className="composer-context-empty" role="status">{t('contextLoading')}</p>}
             {sessionItems.length ? sessionItems.map(renderItem) : <p className="composer-context-empty">{t('contextSessionsEmpty')}</p>}
+          </div>
+          <div role="group" aria-labelledby={`${id}-knowledge`} className="composer-context-group">
+            <div id={`${id}-knowledge`} className="composer-context-heading">{t('contextKnowledgeSection')}</div>
+            {knowledgeItems.length
+              ? knowledgeItems.map(renderItem)
+              : <p className="composer-context-empty">{t('contextKnowledgeEmpty')}</p>}
           </div>
         </div>
         <div id={hintId} className="composer-context-hint">

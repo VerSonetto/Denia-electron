@@ -27,6 +27,8 @@ import type { SessionServices } from '../agent/loop.ts'
 import type { ToolContext } from '../tools/types.ts'
 import type { Tool } from '../tools/types.ts'
 import type { FileHistoryBackend } from '../tools/types.ts'
+import type { KnowledgeRuntime } from '../knowledge/runtime.ts'
+import { KNOWLEDGE_READ_TOOL, KNOWLEDGE_SEARCH_TOOL } from '../knowledge/runtime.ts'
 import { McpListTool, McpTool } from '../tools/mcp.ts'
 import { createJobTools } from '../tools/jobs.ts'
 import { GoalReadTool } from '../tools/goal.ts'
@@ -87,6 +89,8 @@ export interface HostServicesOptions {
   permissionStateOf: (sessionId: string) => PermissionState
   /** Session goal runtime; absent in bare deployments and unit tests. */
   goal?: GoalRuntime
+  /** Local knowledge bases selected by the composer for the current turn. */
+  knowledge?: KnowledgeRuntime
   memoryEnabled?: boolean
   memoryIndexMaxBytes?: number
   projectInstructionsMaxBytes?: number
@@ -125,6 +129,7 @@ export class HostServices implements SessionServices {
   private readonly listTool: McpListTool
   private readonly goalRuntime: GoalRuntime | undefined
   private readonly goalReadTool: GoalReadTool | undefined
+  private readonly knowledge: KnowledgeRuntime | undefined
 
   constructor(options: HostServicesOptions) {
     this.mcp = options.mcp
@@ -145,6 +150,7 @@ export class HostServices implements SessionServices {
     this.listTool = new McpListTool(this.mcp, (sessionId) => this.subagents.grantOf(sessionId))
     this.goalRuntime = options.goal
     this.goalReadTool = options.goal ? new GoalReadTool(options.goal) : undefined
+    this.knowledge = options.knowledge
   }
 
   /** Project owning a session; legacy headers fall back by cwd/default. */
@@ -199,6 +205,9 @@ export class HostServices implements SessionServices {
     if (!header.subagent && this.goalReadTool && this.allowed(header, this.goalReadTool.schema.name)) {
       out.push(this.goalReadTool.schema)
     }
+    if (this.knowledge && this.knowledge.scopeOf(sessionId).length > 0) {
+      out.push(KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_READ_TOOL)
+    }
     void state
     return out
   }
@@ -213,6 +222,21 @@ export class HostServices implements SessionServices {
     args: Record<string, unknown>,
     ctx: ToolContext,
   ): Promise<ToolOutput | undefined> {
+    if (name === 'knowledge_search' && this.knowledge) {
+      const query = typeof args.query === 'string' ? args.query : ''
+      const limit = typeof args.limit === 'number' ? args.limit : undefined
+      return this.knowledge.search(ctx.sessionId, query, limit)
+    }
+    if (name === 'knowledge_read' && this.knowledge) {
+      const documentId = typeof args.documentId === 'string' ? args.documentId : ''
+      if (!documentId) {
+        return { content: '[知识库] documentId 不能为空。', isError: true }
+      }
+      const sectionId = typeof args.sectionId === 'string' ? args.sectionId : undefined
+      const cursor = typeof args.cursor === 'number' ? args.cursor : undefined
+      const limit = typeof args.limit === 'number' ? args.limit : undefined
+      return this.knowledge.read(ctx.sessionId, documentId, sectionId, cursor, limit)
+    }
     if (name === 'mcp_list') {
       return this.listTool.execute(args, ctx)
     }
@@ -392,6 +416,8 @@ export class HostServices implements SessionServices {
         ...(this.apiBase ? { apiBase: this.apiBase() } : {}),
       }),
     })
+    const knowledge = this.knowledge?.contextOf(sessionId)
+    if (knowledge) out.push({ channel: 'knowledge-context', text: knowledge })
     return out
   }
 

@@ -1,7 +1,7 @@
 import * as api from '../../api'
 import type { ApprovalRequest } from '../../components/ApprovalDialog'
 import type { TrajectoryQuote } from '../../trajectory'
-import type { ModelCatalog, ModelSelection, PermissionMode, SessionEnvelope, QueuedMessage, PastedImage, PendingAttachment, UserMessagePreview } from '../../types'
+import type { KnowledgeSelection, ModelCatalog, ModelSelection, PermissionMode, SessionEnvelope, QueuedMessage, PastedImage, PendingAttachment, UserMessagePreview } from '../../types'
 import { normalizePermissionChoice, normalizePermissionMode, type PermissionChoice } from '../../types'
 import { resolveSessionReasoningEffort } from '../../modelCatalog'
 
@@ -90,6 +90,7 @@ export interface OutgoingPayload {
   images: PastedImage[]
   attachments: PendingAttachment[]
   quotes: TrajectoryQuote[]
+  knowledge: KnowledgeSelection[]
 }
 
 /** 把一条队列消息转回发送载荷(队列 → postMessage 的桥)。 */
@@ -98,6 +99,7 @@ export function queuedPayload(message: QueuedMessage): OutgoingPayload {
     images: message.images ?? [],
     attachments: message.attachments ?? [],
     quotes: (message.quotes ?? []) as TrajectoryQuote[],
+    knowledge: message.knowledge ?? [],
   }
 }
 

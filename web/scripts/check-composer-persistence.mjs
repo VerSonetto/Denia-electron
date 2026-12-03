@@ -30,7 +30,7 @@ const React = await import('react')
 const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { useComposerPersistence } = await import(pathToFileURL(out).href)
-const empty = (text = '') => ({ text, images: [], attachments: [], quotes: [], queue: [] })
+const empty = (text = '') => ({ text, images: [], attachments: [], quotes: [], knowledge: [], queue: [] })
 const rich = text => ({ ...empty(text), images: [{ id: 'image', blob: new Blob(['image']) }],
   attachments: [{ name: 'file' }], quotes: [{ text: 'quote' }], queue: [{ text: 'queued' }] })
 const stored = new Map([['session:a', rich('saved a')], ['session:b', rich('saved b')]])

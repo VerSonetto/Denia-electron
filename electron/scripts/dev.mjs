@@ -1,11 +1,12 @@
-// Dev launcher: build the Electron host, start the Vite console with HMR, then
-// point the window at Vite. `npm start`/packaged builds still serve web/dist;
-// this script is the development path that gives instant frontend reloads.
+// Dev launcher: Vite serves the console with HMR. The Electron main/preload
+// bundles are rebuilt when electron/src changes, then Electron restarts.
+// web/public files are not Vite modules, so those changes restart Electron too.
+// `npm start`/packaged builds still serve web/dist.
 
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { build } from 'esbuild'
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, watch } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 
@@ -21,6 +22,13 @@ const viteUrl = `http://127.0.0.1:${VITE_PORT}`
 let vite = null
 let electronChild = null
 let shuttingDown = false
+let booted = false
+let restarting = false
+let restartTimer = null
+let buildTimer = null
+let building = false
+let rebuildQueued = false
+const watchers = []
 
 function stop(child) {
   if (!child || child.exitCode !== null) return
@@ -31,9 +39,23 @@ function stop(child) {
   }, 2000).unref()
 }
 
+function closeResources() {
+  clearTimeout(restartTimer)
+  clearTimeout(buildTimer)
+  for (const watcher of watchers) {
+    try {
+      watcher.close()
+    } catch {
+      // The process is exiting; a watcher may already be closed.
+    }
+  }
+  watchers.length = 0
+}
+
 function shutdown(code) {
   if (shuttingDown) return
   shuttingDown = true
+  closeResources()
   stop(vite)
   stop(electronChild)
   process.exit(code)
@@ -90,7 +112,6 @@ async function waitForVite(timeoutMs = 30_000) {
 
 async function buildHost() {
   mkdirSync(path.join(electronRoot, 'dist'), { recursive: true })
-
   await build({
     entryPoints: [path.join(electronRoot, 'src/main.ts')],
     bundle: true,
@@ -98,30 +119,152 @@ async function buildHost() {
     format: 'esm',
     target: 'node22',
     outfile: path.join(electronRoot, 'dist/main.js'),
-    external: ['electron', '@zhizhuodemao/patchright'],
+    external: ['electron', '@zhizhuodemao/patchright', '@lydell/node-pty', 'ws'],
     sourcemap: true,
     logLevel: 'info',
     banner: {
       js: "import { createRequire as __deniaCreateRequire } from 'node:module'; const require = __deniaCreateRequire(import.meta.url);",
     },
   })
-
   await build({
-    entryPoints: [path.join(electronRoot, 'src/preload.ts')],
+    entryPoints: ['preload.ts', 'pet-preload.ts'].map((file) => path.join(electronRoot, 'src', file)),
     bundle: true,
     platform: 'node',
     format: 'cjs',
     target: 'node22',
-    outfile: path.join(electronRoot, 'dist/preload.cjs'),
+    outdir: path.join(electronRoot, 'dist'),
+    outExtension: { '.js': '.cjs' },
     external: ['electron'],
     logLevel: 'info',
   })
-
   // 启动占位页与 main.js 同目录,由 file:// 直接加载。
   copyFileSync(
     path.join(electronRoot, 'src/splash.html'),
     path.join(electronRoot, 'dist/splash.html'),
   )
+}
+
+function launchElectron() {
+  const electron = require('electron')
+  const webUrl = externalWebUrl ?? viteUrl
+  const userDataDir = process.env.DENIA_USER_DATA_DIR?.trim()
+  const child = spawn(electron, userDataDir ? ['.', `--user-data-dir=${userDataDir}`] : ['.'], {
+    cwd: electronRoot,
+    stdio: 'inherit',
+    env: { ...process.env, DENIA_WEB_URL: webUrl, DENIA_API_URL: apiUrl },
+  })
+  electronChild = child
+  child.on('exit', (code) => {
+    if (electronChild === child) electronChild = null
+    if (shuttingDown || restarting) return
+    // Closing the app is the dev session's exit gesture.
+    shutdown(code ?? 0)
+  })
+  child.on('error', (error) => {
+    console.error(`[dev] Electron 启动失败:${error.message}`)
+    if (!restarting) shutdown(1)
+  })
+}
+
+function scheduleRestart(reason) {
+  if (!booted || shuttingDown) return
+  clearTimeout(restartTimer)
+  restartTimer = setTimeout(() => {
+    void restartElectron(reason)
+  }, 180)
+}
+
+async function restartElectron(reason) {
+  if (shuttingDown || !electronChild || restarting) return
+  restarting = true
+  const previous = electronChild
+  electronChild = null
+  console.log(`[dev] ${reason};重启 Electron…`)
+  await new Promise((resolve) => {
+    if (previous.exitCode !== null) {
+      resolve()
+      return
+    }
+    const timer = setTimeout(() => {
+      previous.kill('SIGKILL')
+      resolve()
+    }, 3000)
+    timer.unref?.()
+    previous.once('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    previous.kill()
+  })
+  // The fixed host port is released asynchronously after the child exits.
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (await portAvailable(API_PORT)) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  restarting = false
+  if (shuttingDown) return
+  launchElectron()
+}
+
+function scheduleHostBuild() {
+  if (shuttingDown) return
+  clearTimeout(buildTimer)
+  buildTimer = setTimeout(() => {
+    void rebuildHost()
+  }, 120)
+}
+
+async function rebuildHost() {
+  if (building) {
+    rebuildQueued = true
+    return
+  }
+  building = true
+  try {
+    await buildHost()
+    scheduleRestart('主进程/preload 已更新')
+  } catch (error) {
+    console.error(`[dev] 构建失败;继续使用当前运行版本:${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    building = false
+    if (rebuildQueued) {
+      rebuildQueued = false
+      scheduleHostBuild()
+    }
+  }
+}
+
+function watchHostSources() {
+  try {
+    watchers.push(watch(path.join(electronRoot, 'src'), { recursive: true }, () => scheduleHostBuild()))
+    console.log('[dev] 监听 electron/src;主进程/preload 改动会重建并重启')
+  } catch (error) {
+    console.warn('[dev] 监听 electron/src 失败:', error instanceof Error ? error.message : String(error))
+  }
+}
+
+function watchPublic() {
+  const dir = path.join(webRoot, 'public')
+  if (!existsSync(dir)) return
+  let timer = null
+  const changed = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => scheduleRestart('web/public 资源已更新'), 200)
+  }
+  try {
+    watchers.push(watch(dir, { recursive: true }, changed))
+    console.log('[dev] 监听 web/public;静态资源改动会重启 Electron')
+  } catch (error) {
+    // Some platforms cannot watch recursively; cover the desktop-pet assets explicitly.
+    console.warn('[dev] 递归监听 web/public 不可用:', error instanceof Error ? error.message : String(error))
+    for (const target of [dir, path.join(dir, 'desktop-pet')]) {
+      try {
+        watchers.push(watch(target, changed))
+      } catch {
+        // A missing optional directory is not a startup failure.
+      }
+    }
+  }
 }
 
 async function main() {
@@ -145,17 +288,13 @@ async function main() {
   }
 
   await buildHost()
+  booted = true
   if (!externalWebUrl) await waitForVite()
 
-  const electron = require('electron')
-  const webUrl = externalWebUrl ?? viteUrl
-  const userDataDir = process.env.DENIA_USER_DATA_DIR?.trim()
-  electronChild = spawn(electron, userDataDir ? ['.', `--user-data-dir=${userDataDir}`] : ['.'], {
-    cwd: electronRoot,
-    stdio: 'inherit',
-    env: { ...process.env, DENIA_WEB_URL: webUrl, DENIA_API_URL: apiUrl },
-  })
-  electronChild.on('exit', (code) => shutdown(code ?? 0))
+  watchHostSources()
+  watchPublic()
+  launchElectron()
+  console.log('[dev] web/src 走 Vite HMR;主进程/preload/web/public 变更会重建并重启 Electron')
 }
 
 process.on('SIGINT', () => shutdown(0))

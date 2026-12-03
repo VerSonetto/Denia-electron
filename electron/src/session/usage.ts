@@ -150,9 +150,20 @@ interface SessionFacts {
   days: Map<string, DayFacts>
 }
 
+interface ModelName {
+  provider: string
+  model: string
+}
+
 interface CachedFacts {
+  /** File identity; an inode change means the log was replaced, not appended. */
+  ino: string
   mtimeMs: number
   size: number
+  /** Byte offset just past the last complete newline already folded. */
+  offset: number
+  /** Recent turn/step → model names, carried across incremental reads. */
+  models: Map<string, ModelName>
   facts: SessionFacts
 }
 
@@ -231,28 +242,37 @@ function rangeStart(range: UsageRange, today: string, earliest: string | null): 
 export interface UsageSnapshotOptions {
   /** Injectable clock; the snapshot is otherwise built from the real one. */
   now?: number
+  /** Bypass the directory-stat cooldown (manual refresh, tests). */
+  force?: boolean
 }
 
 /**
  * Cached fold of every session log under `sessionsDir`.
  *
  * One instance per host. Files are re-read only when their size or mtime
- * changed, and `SCAN_TTL_MS` keeps a range switch from stat-ing the whole
- * directory again; the folded facts are small (a day/model map per session), so
- * holding them for every session is cheaper than the alternative of re-reading.
+ * changed, and only the appended bytes are parsed; a small on-disk cache keeps
+ * that work across app launches. `SCAN_TTL_MS` keeps a range switch from
+ * stat-ing the whole directory again, and the folded facts are small (a
+ * day/model map per session), so holding them for every session is cheaper than
+ * the alternative of re-reading.
  */
 export class UsageIndex {
   private readonly sessionsDir: string
+  private readonly cacheFile: string
   private readonly cached = new Map<string, CachedFacts>()
   private lastScan = 0
+  private lastPersist = 0
+  private cacheLoaded = false
+  private dirty = false
 
   constructor(sessionsDir: string) {
     this.sessionsDir = sessionsDir
+    this.cacheFile = path.join(sessionsDir, CACHE_FILE)
   }
 
   snapshot(range: UsageRange, options: UsageSnapshotOptions = {}): UsageSnapshot {
     const now = options.now ?? Date.now()
-    this.refresh(now)
+    this.refresh(now, options.force === true)
 
     const today = dayKeyOf(now)
     // The earliest usage day decides where `all` starts, and it is a property
@@ -339,9 +359,13 @@ export class UsageIndex {
   }
 
   /** Re-read logs whose size or mtime changed; drop sessions that disappeared. */
-  private refresh(now: number): void {
-    if (now - this.lastScan < SCAN_TTL_MS) return
+  private refresh(now: number, force: boolean): void {
+    if (!force && now - this.lastScan < SCAN_TTL_MS) return
     this.lastScan = now
+    if (!this.cacheLoaded) {
+      this.loadCache()
+      this.cacheLoaded = true
+    }
     let entries: fs.Dirent[]
     try {
       entries = fs.readdirSync(this.sessionsDir, { withFileTypes: true })
@@ -363,12 +387,88 @@ export class UsageIndex {
       seen.add(id)
       const hit = this.cached.get(id)
       if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) continue
-      const facts = foldLog(file, id, stat)
-      if (facts === null) this.cached.delete(id)
-      else this.cached.set(id, { mtimeMs: stat.mtimeMs, size: stat.size, facts })
+      const next = foldLog(file, id, stat, hit)
+      if (next === null) this.cached.delete(id)
+      else this.cached.set(id, next)
+      this.dirty = true
     }
     for (const id of [...this.cached.keys()]) {
-      if (!seen.has(id)) this.cached.delete(id)
+      if (!seen.has(id)) {
+        this.cached.delete(id)
+        this.dirty = true
+      }
+    }
+    if (this.dirty && now - this.lastPersist >= PERSIST_TTL_MS) this.persist(now)
+  }
+
+  /** Restore the folded facts produced by the previous launch, if compatible. */
+  private loadCache(): void {
+    let raw: string
+    try {
+      raw = fs.readFileSync(this.cacheFile, 'utf8')
+    } catch {
+      return
+    }
+    let parsed: PersistedCache
+    try {
+      parsed = JSON.parse(raw) as PersistedCache
+    } catch {
+      return
+    }
+    if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return
+    for (const entry of parsed.entries) {
+      const facts = reviveFacts(entry?.facts)
+      if (facts === null) continue
+      if (typeof entry.ino !== 'string') continue
+      if (!Number.isFinite(entry.mtimeMs) || !Number.isFinite(entry.size)) continue
+      if (!Number.isFinite(entry.offset)) continue
+      const models = new Map<string, ModelName>()
+      if (Array.isArray(entry.models)) {
+        for (const row of entry.models) {
+          if (Array.isArray(row) && row.length === 3 && typeof row[0] === 'string' &&
+            typeof row[1] === 'string' && typeof row[2] === 'string') {
+            models.set(row[0], { provider: row[1], model: row[2] })
+          }
+        }
+      }
+      this.cached.set(facts.id, {
+        ino: entry.ino,
+        mtimeMs: entry.mtimeMs,
+        size: entry.size,
+        offset: entry.offset,
+        models,
+        facts,
+      })
+    }
+    this.lastPersist = parsed.savedAt ?? 0
+  }
+
+  /** Atomically replace the on-disk fold cache; a corrupt cache is ignored next launch. */
+  private persist(now: number): void {
+    this.lastPersist = now
+    const entries: PersistedEntry[] = []
+    for (const [id, cached] of this.cached) {
+      entries.push({
+        id,
+        ino: cached.ino,
+        mtimeMs: cached.mtimeMs,
+        size: cached.size,
+        offset: cached.offset,
+        models: [...cached.models.entries()].map(([key, value]) => [key, value.provider, value.model]),
+        facts: serializeFacts(cached.facts),
+      })
+    }
+    const temp = `${this.cacheFile}.${process.pid}.tmp`
+    try {
+      fs.writeFileSync(temp, JSON.stringify({ version: CACHE_VERSION, savedAt: now, entries }), 'utf8')
+      fs.renameSync(temp, this.cacheFile)
+      this.dirty = false
+    } catch {
+      try {
+        fs.unlinkSync(temp)
+      } catch {
+        /* temp file was never created */
+      }
     }
   }
 }
@@ -376,7 +476,123 @@ export class UsageIndex {
 /** Directory re-stat cooldown; the folded facts survive it. */
 const SCAN_TTL_MS = 2_000
 
+/** Cache format version; bump when the folded shape or accounting changes. */
+const CACHE_VERSION = 1
+const CACHE_FILE = '.usage-cache.json'
+/** Persist at most this often; an abrupt exit simply re-reads the appended bytes. */
+const PERSIST_TTL_MS = 10_000
+/** Enough recent turn/step model names to bridge a scan boundary. */
+const MODEL_CARRY_LIMIT = 64
+
 const READ_CHUNK = 1 << 20
+
+interface PersistedCache {
+  version: number
+  savedAt: number
+  entries: PersistedEntry[]
+}
+
+interface PersistedEntry {
+  id: string
+  ino: string
+  mtimeMs: number
+  size: number
+  offset: number
+  models: [string, string, string][]
+  facts: PersistedFacts
+}
+
+interface PersistedFacts {
+  id: string
+  title: string | null
+  excerpt: string | null
+  cwd: string | null
+  createdAt: number
+  updatedAt: number
+  subagent: boolean
+  days: [string, PersistedDay][]
+}
+
+interface PersistedDay {
+  bucket: Bucket
+  models: [string, { provider: string; model: string; bucket: Bucket }][]
+}
+
+function serializeFacts(facts: SessionFacts): PersistedFacts {
+  return {
+    id: facts.id,
+    title: facts.title,
+    excerpt: facts.excerpt,
+    cwd: facts.cwd,
+    createdAt: facts.createdAt,
+    updatedAt: facts.updatedAt,
+    subagent: facts.subagent,
+    days: [...facts.days.entries()].map(([date, day]) => [
+      date,
+      {
+        bucket: day.bucket,
+        models: [...day.models.entries()].map(([key, model]) => [
+          key,
+          { provider: model.provider, model: model.model, bucket: model.bucket },
+        ]),
+      },
+    ]),
+  }
+}
+
+function reviveFacts(input: PersistedFacts | null | undefined): SessionFacts | null {
+  if (typeof input !== 'object' || input === null) return null
+  if (typeof input.id !== 'string' || !Array.isArray(input.days)) return null
+  const days = new Map<string, DayFacts>()
+  for (const row of input.days) {
+    if (!Array.isArray(row) || row.length !== 2 || typeof row[0] !== 'string') continue
+    const day = row[1] as PersistedDay | undefined
+    if (typeof day !== 'object' || day === null) continue
+    const models = new Map<string, ModelFacts>()
+    if (Array.isArray(day.models)) {
+      for (const modelRow of day.models) {
+        if (!Array.isArray(modelRow) || modelRow.length !== 2 || typeof modelRow[0] !== 'string') continue
+        const source = modelRow[1]
+        if (typeof source !== 'object' || source === null) continue
+        if (typeof source.provider !== 'string' || typeof source.model !== 'string') continue
+        models.set(modelRow[0], {
+          provider: source.provider,
+          model: source.model,
+          bucket: reviveBucket(source.bucket),
+        })
+      }
+    }
+    days.set(row[0], { bucket: reviveBucket(day.bucket), models })
+  }
+  return {
+    id: input.id,
+    title: typeof input.title === 'string' ? input.title : null,
+    excerpt: typeof input.excerpt === 'string' ? input.excerpt : null,
+    cwd: typeof input.cwd === 'string' ? input.cwd : null,
+    createdAt: finite(input.createdAt),
+    updatedAt: finite(input.updatedAt),
+    subagent: input.subagent === true,
+    days,
+  }
+}
+
+function reviveBucket(input: Bucket | null | undefined): Bucket {
+  const bucket = emptyBucket()
+  if (typeof input !== 'object' || input === null) return bucket
+  bucket.inputTokens = finite(input.inputTokens)
+  bucket.cacheReadTokens = finite(input.cacheReadTokens)
+  bucket.outputTokens = finite(input.outputTokens)
+  bucket.reasoningTokens = finite(input.reasoningTokens)
+  bucket.requests = finite(input.requests)
+  bucket.turns = finite(input.turns)
+  bucket.toolCalls = finite(input.toolCalls)
+  bucket.cacheReported = finite(input.cacheReported)
+  return bucket
+}
+
+function finite(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
 
 /**
  * Record head: the writer serialises `{ seq, time, ...event }`, so the type is
@@ -409,35 +625,56 @@ interface UsageRecord {
 }
 
 /**
- * Fold one session log.
+ * Fold one session log, incrementally when the previous fold is still valid.
  *
  * Reads by chunk rather than whole-file: a long session reaches tens of
- * megabytes of stream frames, and only the settled records matter here. Chunks
- * are split on newlines with a carry buffer, because a chunk boundary can land
- * in the middle of a multi-byte character or of a line.
+ * megabytes of stream frames, and only the settled records matter here. The
+ * cached fold records the byte offset of the last complete line, so an active
+ * session only pays for the bytes appended since the previous scan. Chunks are
+ * split on newline bytes (not characters), so a multi-byte character crossing a
+ * chunk boundary is decoded correctly.
  */
-function foldLog(file: string, id: string, stat: fs.Stats): SessionFacts | null {
+function foldLog(
+  file: string,
+  id: string,
+  stat: fs.Stats,
+  previous: CachedFacts | null | undefined,
+): CachedFacts | null {
   let fd: number
   try {
     fd = fs.openSync(file, 'r')
   } catch {
     return null
   }
-  const facts: SessionFacts = {
-    id,
-    title: null,
-    excerpt: null,
-    cwd: null,
-    createdAt: stat.birthtimeMs || stat.mtimeMs,
-    updatedAt: stat.mtimeMs,
-    subagent: false,
-    days: new Map(),
-  }
+  const ino = String(stat.ino)
+  // Logs are append-only. A changed inode or a shrunk file means a rewrite, so
+  // the old buckets cannot be extended; read the whole file again.
+  const appendFrom = previous != null &&
+    previous.ino === ino &&
+    previous.offset > 0 &&
+    stat.size > previous.size &&
+    stat.size >= previous.offset
+    ? previous
+    : null
+  const facts: SessionFacts = appendFrom !== null
+    ? appendFrom.facts
+    : {
+        id,
+        title: null,
+        excerpt: null,
+        cwd: null,
+        createdAt: stat.birthtimeMs || stat.mtimeMs,
+        updatedAt: stat.mtimeMs,
+        subagent: false,
+        days: new Map(),
+      }
+  facts.updatedAt = stat.mtimeMs
   // Model of each (turn, step): usage lands on the assistant message, while the
-  // model is named by the request-context row emitted just before it.
-  const models = new Map<string, { provider: string; model: string }>()
-  let sawHeader = false
-  let carry = ''
+  // model is named by the request-context row emitted just before it. Carrying
+  // the tail of this map lets an append-only read resume between the two rows.
+  const models = appendFrom !== null ? new Map(appendFrom.models) : new Map<string, ModelName>()
+  let sawHeader = appendFrom !== null
+  let offset = appendFrom?.offset ?? 0
 
   const handle = (record: UsageRecord): void => {
     const time = typeof record.time === 'number' ? record.time : facts.updatedAt
@@ -536,28 +773,65 @@ function foldLog(file: string, id: string, stat: fs.Stats): SessionFacts | null 
     consumeRecord(line)
   }
 
+  let pending = Buffer.alloc(0)
+  let position = offset
   try {
     const chunk = Buffer.allocUnsafe(READ_CHUNK)
     for (;;) {
-      const read = fs.readSync(fd, chunk, 0, chunk.length, null)
+      const read = fs.readSync(fd, chunk, 0, chunk.length, position)
       if (read <= 0) break
-      carry += chunk.subarray(0, read).toString('utf8')
+      position += read
+      const data = pending.length === 0
+        ? Buffer.from(chunk.subarray(0, read))
+        : Buffer.concat([pending, chunk.subarray(0, read)])
       let start = 0
-      for (;;) {
-        const end = carry.indexOf('\n', start)
-        if (end < 0) break
-        consumeLine(carry.slice(start, end))
-        start = end + 1
+      for (let index = 0; index < data.length; index += 1) {
+        if (data[index] !== 10) continue
+        consumeLine(data.toString('utf8', start, index))
+        start = index + 1
       }
-      carry = start === 0 ? carry : carry.slice(start)
+      pending = data.subarray(start)
     }
-    if (carry.trim() !== '') consumeLine(carry)
+    if (pending.length > 0) {
+      const tail = pending.toString('utf8')
+      // A complete JSON row at EOF is safe to consume. A torn tail stays
+      // unread, so when the writer appends its remainder the next scan can
+      // parse the completed row instead of skipping it forever.
+      if (isCompleteTail(tail)) {
+        consumeLine(tail)
+        offset = position
+      } else {
+        offset = position - pending.length
+      }
+    } else {
+      offset = position
+    }
   } catch {
     // A partially written log is still worth its prefix.
+    offset = position - pending.length
   } finally {
     fs.closeSync(fd)
   }
-  return facts
+  if (models.size > MODEL_CARRY_LIMIT) {
+    for (const key of models.keys()) {
+      if (models.size <= MODEL_CARRY_LIMIT) break
+      models.delete(key)
+    }
+  }
+  return { ino, mtimeMs: stat.mtimeMs, size: stat.size, offset, models, facts }
+}
+
+/** A trailing line can be folded only when it is complete JSON (or blank). */
+function isCompleteTail(line: string): boolean {
+  const trimmed = line.trim()
+  if (trimmed === '') return true
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false
+  try {
+    JSON.parse(trimmed)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**

@@ -6,6 +6,7 @@ import SessionsPage from './pages/SessionsPage'
 import { DeniaWordmark } from './components/DeniaWordmark'
 import { UpdateBadge } from './components/updates/UpdateBadge'
 import { ensureStartupUpdateCheck, useUpdateDialogOpen } from './updateStore'
+import { installNotificationChimes } from './notificationSound'
 import { loadComposer } from './composerMemory'
 import { extensionTabFromHash, type ExtensionTab } from './extensionsRoute'
 import { settingsHash, settingsTabFromHash, type SettingsTab } from './settingsRoute'
@@ -425,6 +426,8 @@ export default function App() {
   useEffect(() => {
     ensureStartupUpdateCheck()
   }, [])
+
+  useEffect(() => installNotificationChimes(), [])
 
   const applyConsoleSettings = useCallback(() => {
     api

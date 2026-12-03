@@ -38,12 +38,12 @@ export function IconSettingsMemory(props: IconProps) {
   return <Icon {...props}><path d="M5 3h10a1 1 0 0 1 1 1v13H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 0v14M8 7h5M8 10h4" /></Icon>
 }
 
-export function IconSettingsChannels(props: IconProps) {
-  return <Icon {...props}><path d="M2.5 8.2c0-2.6 2.9-4.7 6.5-4.7s6.5 2.1 6.5 4.7-2.9 4.7-6.5 4.7c-.6 0-1.2 0-1.8-.1L4 14.6l.8-2.3C3.5 11.4 2.5 9.9 2.5 8.2Z" /><path d="M11.5 12.6c.6 1.7 2.5 2.9 4.7 2.9.5 0 1-.1 1.5-.2l2 1.1-.6-1.8c.7-.5 1.1-1.3 1.1-2.1 0-1.8-1.8-3.3-4-3.3-.4 0-.9 0-1.3.1" /></Icon>
+export function IconSettingsKnowledge(props: IconProps) {
+  return <Icon {...props}><path d="M3 4.5h5.5A2.5 2.5 0 0 1 11 7v9.5H5.5A2.5 2.5 0 0 0 3 19V4.5Z" /><path d="M17 4.5h-5.5A2.5 2.5 0 0 0 9 7v9.5h5.5A2.5 2.5 0 0 1 17 19V4.5Z" /><path d="M5.5 8H8m6 0h1.5M5.5 11H8m6 0h1.5" /></Icon>
 }
 
-export function IconSettingsRuntime(props: IconProps) {
-  return <Icon {...props}><circle cx="10" cy="10" r="7" /><path d="M10 5.5V10l3 2" /></Icon>
+export function IconSettingsChannels(props: IconProps) {
+  return <Icon {...props}><path d="M2.5 8.2c0-2.6 2.9-4.7 6.5-4.7s6.5 2.1 6.5 4.7-2.9 4.7-6.5 4.7c-.6 0-1.2 0-1.8-.1L4 14.6l.8-2.3C3.5 11.4 2.5 9.9 2.5 8.2Z" /><path d="M11.5 12.6c.6 1.7 2.5 2.9 4.7 2.9.5 0 1-.1 1.5-.2l2 1.1-.6-1.8c.7-.5 1.1-1.3 1.1-2.1 0-1.8-1.8-3.3-4-3.3-.4 0-.9 0-1.3.1" /></Icon>
 }
 
 export function IconSettingsRemote(props: IconProps) {

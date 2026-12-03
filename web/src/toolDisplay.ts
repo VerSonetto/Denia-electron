@@ -116,6 +116,17 @@ export function toolCallSummary(name: string, args: string): string {
         if (pattern) return pattern.length > 90 ? `${pattern.slice(0, 90)}…` : pattern
         break
       }
+      case 'knowledge_search': {
+        const query = readString(parsed, 'query')
+        if (query) return query.length > 90 ? `${query.slice(0, 90)}…` : query
+        break
+      }
+      case 'knowledge_read': {
+        const documentId = readString(parsed, 'documentId')
+        const sectionId = readString(parsed, 'sectionId')
+        if (documentId) return sectionId ? `${documentId.slice(0, 10)}… · ${sectionId}` : `${documentId.slice(0, 12)}…`
+        break
+      }
       case 'todo_write': {
         // 头部不展示 JSON:只说清单进度(3/7),条目留给展开后的卡片。
         // 全部完成不再挂对勾 —— 7/7 本身已经说明一切。
@@ -181,6 +192,16 @@ export function toolCallInput(name: string, args: string): string | null {
     case 'bash': {
       const command = readString(parsed, 'command')
       return command ?? null
+    }
+    case 'knowledge_search': {
+      const query = readString(parsed, 'query')
+      return query ?? null
+    }
+    case 'knowledge_read': {
+      const documentId = readString(parsed, 'documentId')
+      const sectionId = readString(parsed, 'sectionId')
+      if (!documentId) return null
+      return sectionId ? `${documentId}\n${sectionId}` : documentId
     }
     default:
       return null

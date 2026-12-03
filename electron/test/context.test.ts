@@ -104,6 +104,9 @@ test('skills: layering, enable/disable, resources and management', () => {
   assert.ok(discovered.skills.some((skill) => skill.source === 'bundled' && skill.name === 'denia-guide'))
   assert.ok(discovered.skills.some((skill) => skill.name === 'browser-guide'))
   assert.ok(discovered.skills.some((skill) => skill.name === 'skill-creator'))
+  assert.ok(discovered.skills.some((skill) =>
+    skill.name === 'desktop-pet-creator' && skill.source === 'bundled' && skill.modelInvocable,
+  ))
   assert.throws(() => loadSkill(discovered.skills, 'review', false), /不允许此调用方式/)
   assert.match(loadSkill(discovered.skills, 'review', true).body, /项目正文/)
   assert.equal(readSkillResource(discovered.skills, 'skill-creator', 'SKILL.md').text.length > 0, true)

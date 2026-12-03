@@ -3,6 +3,7 @@ import type { RefObject } from 'react'
 import type * as api from '../api'
 import { t } from '../i18n'
 import type {
+  KnowledgeBaseView,
   ModelCatalog,
   ModelSelection,
   PermissionChoice,
@@ -32,6 +33,8 @@ export function ComposerToolbar({
   filesAvailable,
   activeId,
   sessions,
+  knowledgeBases,
+  selectedKnowledgeIds,
   showAttachRow,
   permission,
   permissionBusy,
@@ -46,6 +49,7 @@ export function ComposerToolbar({
   onPickFiles,
   onInsertFile,
   onAddContextSession,
+  onToggleKnowledge,
   onInsertCommand,
   onPermissionChange,
   onSelectionChange,
@@ -67,6 +71,8 @@ export function ComposerToolbar({
   filesAvailable: boolean
   activeId: string | null
   sessions: SessionSummary[]
+  knowledgeBases?: KnowledgeBaseView[]
+  selectedKnowledgeIds?: string[]
   showAttachRow: boolean
   permission: PermissionChoice
   permissionBusy: boolean
@@ -81,6 +87,7 @@ export function ComposerToolbar({
   onPickFiles: () => void
   onInsertFile: (candidate: api.MentionCandidate) => void
   onAddContextSession: (session: SessionSummary, signal: AbortSignal) => Promise<void>
+  onToggleKnowledge?: (base: KnowledgeBaseView) => void
   onInsertCommand: (name: string) => void
   onPermissionChange: (level: PermissionChoice) => void
   onSelectionChange: (next: ModelSelection) => void
@@ -101,6 +108,8 @@ export function ComposerToolbar({
           filesAvailable={filesAvailable}
           activeId={activeId}
           sessions={sessions}
+          knowledgeBases={knowledgeBases}
+          selectedKnowledgeIds={selectedKnowledgeIds}
           commands={!showAttachRow ? [
             { name: 'goal', label: t('contextGoal'), description: t('cmdGoalDesc') },
             { name: 'plan', label: t('contextPlan'), description: t('cmdPlanDesc') },
@@ -109,6 +118,7 @@ export function ComposerToolbar({
           onUpload={onPickFiles}
           onFile={onInsertFile}
           onSession={onAddContextSession}
+          onToggleKnowledge={onToggleKnowledge}
           onCommand={onInsertCommand}
         />
         <PermissionSelector

@@ -3,7 +3,8 @@
  * - 表单快照随时按 payload 比对,变化后停笔约 0.8s 自动落盘;没变化不重复写。
  * - 新增的路由 ID 以失焦为「开工」信号:在此之前不落盘,避免半途碎片建出孤儿网关。
  * - 已存在的路由 ID 仍可修改:失焦/关窗时把旧键与新键放在同一个 PUT 里原子迁移。
- * - 密钥值是显式提交点(失焦才写凭据存储),不参与 debounce。
+ * - 密钥值在输入框里直接编辑,回车/保存按钮是显式提交点(不参与 debounce);
+ *   眼睛查看、复制、清除都在同一行完成。
  * - 校验就地即时跑;不合法的字段保持上一次的已存值,不把坏 URL 推给在跑的路由。
  * Esc / 遮罩双击 / 「完成」都先 flush 在途改动再关窗。
  */
@@ -18,7 +19,8 @@ import {
   type CatalogModelEntry,
 } from '../../modelCatalog'
 import { Badge, Button, ChipRadio, Field, NumberInput, TextInput } from './atoms/form'
-import { IconEye, IconPencil } from '../icons'
+import { ConfirmDialog } from '../ConfirmDialog'
+import { IconCheck, IconCopy, IconEye, IconEyeOff, IconTrash } from '../icons'
 import formStyles from './atoms/atoms.module.css'
 import { AutosaveStatus } from './AutosaveStatus'
 import { ModelRowsEditor } from './ModelRowsEditor'
@@ -38,6 +40,20 @@ function deriveKeyRef(routeId: string): string {
 const HEADER_NAME_PATTERN = /^[!#%&'*+\-.^_`|~0-9A-Za-z$]+$/
 
 const BASE_URL_PATTERN = /^https?:\/\//i
+
+/**
+ * 密钥预览:中段省略,避免一把长 key 在输入框里横向滚动。
+ * 完整值仍保留在状态里,复制按钮拿到的永远是整把密钥。
+ */
+const KEY_PREVIEW_HEAD = 12
+const KEY_PREVIEW_TAIL = 6
+const KEY_MASK = '••••••••••••'
+
+function keyPreview(value: string): string {
+  const key = value.trim()
+  if (key.length <= KEY_PREVIEW_HEAD + KEY_PREVIEW_TAIL + 1) return key
+  return `${key.slice(0, KEY_PREVIEW_HEAD)}…${key.slice(-KEY_PREVIEW_TAIL)}`
+}
 
 /** 停笔多久落盘:够跨过一次中文补选的停顿,又不至于让人怀疑"存了没"。 */
 const AUTOSAVE_DEBOUNCE_MS = 800
@@ -121,10 +137,17 @@ export function ProviderModal({
     ),
   )
   const [keyValue, setKeyValue] = useState('')
-  // 已存密钥的查看态:null = 还没拉到;非空后用眼睛切换明文/掩码。
+  // 已存密钥的查看态:null = 还没拉到;非空后可直接在输入框里编辑。
   const [storedKeyValue, setStoredKeyValue] = useState<string | null>(null)
   const [keyRevealed, setKeyRevealed] = useState(false)
+  // 输入框获得焦点即进入编辑:不再需要单独的铅笔按钮。
   const [keyEditing, setKeyEditing] = useState(false)
+  const [keyBusy, setKeyBusy] = useState(false)
+  const [keyCopied, setKeyCopied] = useState(false)
+  const [keyJustSaved, setKeyJustSaved] = useState(false)
+  const [keyClearOpen, setKeyClearOpen] = useState(false)
+  // 清除后本地立即按未配置展示,不等父级重新拉取凭据状态。
+  const [keyRemoved, setKeyRemoved] = useState(false)
   const [headers, setHeaders] = useState<HeaderRow[]>(() =>
     Object.entries(initial?.headers ?? {}).map(([name, value]) => ({ name, value })),
   )
@@ -139,7 +162,10 @@ export function ProviderModal({
    * providers 的键,不改凭据存储的引用名,否则用户已配好的密钥会被孤儿化。
    */
   const [keyRoot, setKeyRoot] = useState<string | null>(route)
-  const keySectionRef = useRef<HTMLDivElement | null>(null)
+  const keyInputRef = useRef<HTMLInputElement | null>(null)
+  const keyCommitRef = useRef<Promise<boolean> | null>(null)
+  const keyCopyTimerRef = useRef<number | null>(null)
+  const keySavedTimerRef = useRef<number | null>(null)
   const timerRef = useRef<number | null>(null)
   /** 最近一次已落盘/已在途的 payload 指纹,用来跳过「没变化」的写入。 */
   const writtenRef = useRef<string | null>(null)
@@ -152,8 +178,26 @@ export function ProviderModal({
   const effectiveKeyRef =
     initial?.apiKeyEnv ?? (keyRoot ? deriveKeyRef(keyRoot) : '')
   const credentialForRef = credentials[effectiveKeyRef]
-  const keyConfigured = keyValue.trim().length > 0 || credentialForRef?.configured === true
   const keyFromEnv = credentialForRef?.source === 'environment'
+  // 明文还没拉到:此间不允许进入编辑,避免把加载中的旧值当成空值覆盖。
+  const keyLoading = storedKeyValue === null && effectiveKeyRef !== ''
+  const keyStored =
+    !keyRemoved &&
+    (credentialForRef?.configured === true || (storedKeyValue ?? '').trim().length > 0)
+  // 输入中的新密钥也算有值:未保存前不弹缺少密钥提示。
+  const keyHasValue = keyStored || keyValue.trim().length > 0
+  const keyDirty = keyEditing && keyValue.trim() !== (storedKeyValue ?? '').trim()
+  const keyActionValue = keyEditing ? keyValue : (storedKeyValue ?? '')
+  const keyCanCopy = keyActionValue.trim().length > 0
+  const keyCanClear = keyStored && !keyFromEnv && effectiveKeyRef !== ''
+  // 非编辑态主动省略中段;输入框只在获得焦点后才展开完整值。
+  const keyDisplayValue = keyEditing
+    ? keyValue
+    : keyActionValue.trim() === ''
+      ? ''
+      : keyRevealed
+        ? keyPreview(keyActionValue)
+        : KEY_MASK
 
   /* ---- 表单 → payload(纯派生) ---- */
 
@@ -351,33 +395,116 @@ export function ProviderModal({
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      if (keyCopyTimerRef.current !== null) window.clearTimeout(keyCopyTimerRef.current)
+      if (keySavedTimerRef.current !== null) window.clearTimeout(keySavedTimerRef.current)
     }
   }, [])
 
-  /* ---- 密钥:失焦即写凭据存储(不参与 debounce) ---- */
+  /* ---- 密钥:输入框直接编辑,回车/保存按钮提交(不参与 debounce) ---- */
 
-  const commitKey = useCallback(async () => {
-    const value = keyValue.trim()
-    if (!value || !effectiveKeyRef) return
+  const commitKey = useCallback((): Promise<boolean> => {
+    const running = keyCommitRef.current
+    if (running) return running
+    const task = (async (): Promise<boolean> => {
+      if (keyFromEnv) return true
+      const value = keyValue.trim()
+      // 留空或没有改动:退出编辑,保留原密钥。
+      if (!value || value === (storedKeyValue ?? '').trim()) {
+        setKeyEditing(false)
+        setKeyValue('')
+        keyInputRef.current?.blur()
+        return true
+      }
+      if (!effectiveKeyRef) {
+        notify('err', t('llm.field.keyRefMissing'))
+        return false
+      }
+      setKeyBusy(true)
+      try {
+        await api.setCredential(effectiveKeyRef, value)
+        setStoredKeyValue(value)
+        setKeyValue('')
+        setKeyEditing(false)
+        setKeyRemoved(false)
+        setKeyJustSaved(true)
+        keyInputRef.current?.blur()
+        if (keySavedTimerRef.current !== null) window.clearTimeout(keySavedTimerRef.current)
+        keySavedTimerRef.current = window.setTimeout(() => {
+          keySavedTimerRef.current = null
+          setKeyJustSaved(false)
+        }, 2200)
+        notify('ok', t('keySaved'))
+        onChanged()
+        return true
+      } catch (err) {
+        notify('err', err instanceof Error ? err.message : String(err))
+        return false
+      } finally {
+        setKeyBusy(false)
+      }
+    })()
+    keyCommitRef.current = task
+    void task.finally(() => {
+      if (keyCommitRef.current === task) keyCommitRef.current = null
+    })
+    return task
+  }, [keyFromEnv, keyValue, storedKeyValue, effectiveKeyRef, notify, onChanged])
+
+  /** 进入编辑态:输入框从已存值改起;第一次点进来全选,粘贴即替换。 */
+  const startKeyEdit = useCallback(() => {
+    if (keyFromEnv || keyLoading) return
+    setKeyJustSaved(false)
+    if (keyEditing) return
+    setKeyValue(storedKeyValue ?? '')
+    setKeyEditing(true)
+  }, [keyFromEnv, keyLoading, keyEditing, storedKeyValue])
+
+  /** Esc/取消:丢弃草稿,回到已存值。 */
+  const cancelKeyEdit = useCallback(() => {
+    setKeyEditing(false)
+    setKeyValue('')
+    setKeyJustSaved(false)
+    keyInputRef.current?.blur()
+  }, [])
+
+  const copyKey = useCallback(async () => {
+    const value = (keyEditing ? keyValue : (storedKeyValue ?? '')).trim()
+    if (!value) return
     try {
-      await api.setCredential(effectiveKeyRef, value)
+      await navigator.clipboard.writeText(value)
+      setKeyCopied(true)
+      if (keyCopyTimerRef.current !== null) window.clearTimeout(keyCopyTimerRef.current)
+      keyCopyTimerRef.current = window.setTimeout(() => {
+        keyCopyTimerRef.current = null
+        setKeyCopied(false)
+      }, 1600)
+    } catch {
+      notify('err', t('copyFailed'))
+    }
+  }, [keyEditing, keyValue, storedKeyValue, notify])
+
+  const clearKey = useCallback(async () => {
+    if (!effectiveKeyRef || keyFromEnv) return
+    setKeyBusy(true)
+    try {
+      await api.unsetCredential(effectiveKeyRef)
+      setStoredKeyValue('')
       setKeyValue('')
       setKeyEditing(false)
-      setStoredKeyValue(value)
-      notify('ok', t('keySaved'))
+      setKeyRevealed(false)
+      setKeyJustSaved(false)
+      setKeyRemoved(true)
+      setKeyClearOpen(false)
+      notify('ok', t('keyRemoved'))
       onChanged()
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setKeyBusy(false)
     }
-  }, [keyValue, effectiveKeyRef, notify, onChanged])
+  }, [effectiveKeyRef, keyFromEnv, notify, onChanged])
 
-  /** 进入编辑态:输入框从已存值改起,而不是清空重填。 */
-  const startKeyEdit = useCallback(() => {
-    setKeyValue(storedKeyValue ?? '')
-    setKeyEditing(true)
-  }, [storedKeyValue])
-
-  /** 打开弹窗时拉取已存明文供直接查看;失败静默,表单不受影响。 */
+  /** 打开弹窗时拉取已存明文供直接查看;失败则按空值展示。 */
   useEffect(() => {
     if (!effectiveKeyRef || storedKeyValue !== null) return
     let alive = true
@@ -386,17 +513,32 @@ export function ProviderModal({
       .then((value) => {
         if (alive) setStoredKeyValue(value)
       })
-      .catch(() => {})
+      .catch(() => {
+        if (alive) setStoredKeyValue('')
+      })
     return () => {
       alive = false
     }
   }, [effectiveKeyRef, storedKeyValue])
+
+  /** 进入编辑态后展开完整密钥并全选:直接粘贴就是整把替换。 */
+  useEffect(() => {
+    if (!keyEditing) return
+    keyInputRef.current?.select()
+  }, [keyEditing])
 
   /* ---- 关窗:先 flush,失败不关 ---- */
 
   const requestClose = useCallback(async () => {
     if (closing) return
     setClosing(true)
+    if (keyEditing) {
+      const keyOk = await commitKey()
+      if (!keyOk) {
+        setClosing(false)
+        return
+      }
+    }
     const dirtyId = createdId !== null && routeId.trim() !== createdId
     const dirty =
       dirtyId || (payload !== null && fingerprint !== null && fingerprint !== writtenRef.current)
@@ -409,21 +551,29 @@ export function ProviderModal({
       notify('err', t('llm.autosave.dropped'))
     }
     onClose()
-  }, [closing, createdId, routeId, payload, fingerprint, hasBlocking, flushNow, notify, onClose])
+  }, [closing, keyEditing, commitKey, createdId, routeId, payload, fingerprint, hasBlocking, flushNow, notify, onClose])
 
   /* ---- 键盘:Esc 关窗(preventDefault 阻断设置弹窗同关) ---- */
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key !== 'Escape') return
+      // 确认清除的弹层自己处理 Esc,这里不能再把整窗关掉。
+      if (keyClearOpen) return
+      // 第一次 Esc 只退出密钥编辑,第二次才关窗。
+      if (keyEditing) {
         event.preventDefault()
         event.stopPropagation()
-        void requestClose()
+        cancelKeyEdit()
+        return
       }
+      event.preventDefault()
+      event.stopPropagation()
+      void requestClose()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [requestClose])
+  }, [requestClose, keyClearOpen, keyEditing, cancelKeyEdit])
 
   const discoverParams = useCallback(
     () => ({
@@ -447,6 +597,14 @@ export function ProviderModal({
     void flushNow()
     setStep(next)
   }
+
+  const keyStatusText = keyFromEnv
+    ? t('keyViewFromEnv')
+    : keyJustSaved
+      ? t('keySaved')
+      : keyEditing
+        ? t('keyEditingHint')
+        : ''
 
   return (
     <div className={styles.overlay}>
@@ -656,66 +814,120 @@ export function ProviderModal({
             <>
               <section className={styles.section}>
                 <h4 className={styles.sectionTitle}>{t('llm.section.key')}</h4>
-                <div ref={keySectionRef} className={styles.keyValueWrap}>
+                <div className={styles.keyValueWrap}>
                   <Field label={t('llm.field.keyValueLabel')} hint={t('llm.field.keyValueHint')}>
-                    {keyEditing ? (
-                      <TextInput
-                        mono
-                        type="text"
+                    <div className={styles.keyViewRow}>
+                      <input
+                        ref={keyInputRef}
+                        className={`${formStyles.input} ${formStyles.mono} ${styles.keyInput}`}
+                        type={keyRevealed ? 'text' : 'password'}
                         autoComplete="off"
-                        placeholder={t('apiKeyPlaceholder')}
-                        value={keyValue}
-                        onChange={setKeyValue}
-                        onCommit={() => void commitKey()}
-                      />
-                    ) : (
-                      <div className={styles.keyViewRow}>
-                        <input
-                          className={`${formStyles.input} ${formStyles.mono}`}
-                          type={keyRevealed ? 'text' : 'password'}
-                          autoComplete="off"
-                          readOnly
-                          value={
-                            keyRevealed
-                              ? (storedKeyValue ?? '')
-                              : (storedKeyValue ?? '').replace(/./g, '•')
+                        spellCheck={false}
+                        readOnly={keyFromEnv || keyBusy || keyLoading || !keyEditing}
+                        aria-label={t('llm.field.keyValueLabel')}
+                        placeholder={keyLoading ? t('keyLoading') : t('apiKeyPlaceholder')}
+                        value={keyDisplayValue}
+                        onFocus={startKeyEdit}
+                        onBlur={() => {
+                          // 没改动就离开:收起编辑态,回到省略预览。
+                          if (!keyEditing || keyDirty) return
+                          setKeyEditing(false)
+                          setKeyValue('')
+                        }}
+                        onClick={() => {
+                          if (keyFromEnv || keyLoading || keyEditing) return
+                          startKeyEdit()
+                        }}
+                        onChange={(event) => {
+                          if (keyFromEnv || keyLoading) return
+                          if (!keyEditing) setKeyEditing(true)
+                          setKeyJustSaved(false)
+                          setKeyValue(event.target.value)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            void commitKey()
                           }
-                          onChange={() => {}}
-                        />
+                        }}
+                      />
+                      <div className={styles.keyActions}>
                         <button
                           type="button"
                           className={styles.keyViewBtn}
                           title={keyRevealed ? t('keyViewHide') : t('keyViewReveal')}
                           aria-label={keyRevealed ? t('keyViewHide') : t('keyViewReveal')}
+                          aria-pressed={keyRevealed}
+                          disabled={!keyCanCopy}
+                          onMouseDown={(event) => event.preventDefault()}
                           onClick={() => setKeyRevealed((prev) => !prev)}
                         >
-                          <IconEye size={14} />
+                          {keyRevealed ? <IconEyeOff size={14} /> : <IconEye size={14} />}
                         </button>
-                        {!keyFromEnv && (
+                        <button
+                          type="button"
+                          className={styles.keyViewBtn}
+                          title={keyCopied ? t('copied') : t('keyViewCopy')}
+                          aria-label={keyCopied ? t('copied') : t('keyViewCopy')}
+                          disabled={!keyCanCopy}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => void copyKey()}
+                        >
+                          {keyCopied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                        </button>
+                        {keyCanClear && (
                           <button
                             type="button"
                             className={styles.keyViewBtn}
-                            title={t('keyViewEdit')}
-                            aria-label={t('keyViewEdit')}
-                            onClick={startKeyEdit}
+                            title={t('removeKey')}
+                            aria-label={t('removeKey')}
+                            disabled={keyBusy}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => {
+                              cancelKeyEdit()
+                              setKeyClearOpen(true)
+                            }}
                           >
-                            <IconPencil size={14} />
+                            <IconTrash size={14} />
                           </button>
                         )}
                       </div>
-                    )}
+                    </div>
                   </Field>
-                  {keyEditing && <span className={styles.keyOptional}>{t('llm.field.keyPasteOptional')}</span>}
-                  {keyFromEnv && <span className={styles.keyOptional}>{t('keyViewFromEnv')}</span>}
+                  <div className={styles.keyMeta}>
+                    {keyStored && <Badge tone="ok">{t('apiKeySet')}</Badge>}
+                    {keyStatusText && <span className={styles.keyMetaText}>{keyStatusText}</span>}
+                    {keyDirty && (
+                      <div
+                        className={styles.keyMetaActions}
+                        onMouseDown={(event) => event.preventDefault()}
+                      >
+                        <button type="button" className={styles.keyTextBtn} onClick={cancelKeyEdit}>
+                          {t('cancel')}
+                        </button>
+                        <Button
+                          small
+                          variant="primary"
+                          disabled={!keyValue.trim() || keyBusy}
+                          onClick={() => void commitKey()}
+                        >
+                          {keyBusy ? t('llm.autosave.saving') : t('saveKey')}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-                {!keyConfigured && effectiveKeyRef && (
-                  credentialForRef && !credentialForRef.configured ? (
+                {!keyHasValue && effectiveKeyRef && (
+                  keyRemoved || (credentialForRef && !credentialForRef.configured) ? (
                     <div className={styles.keyWarn}>
                       <Badge tone="err">{t('apiKeyMissing')}</Badge>
                       <span className={styles.keyWarnText}>{t('llm.credential.missingHint')}</span>
                       <Button
                         small
-                        onClick={() => keySectionRef.current?.scrollIntoView({ block: 'center' })}
+                        onClick={() => {
+                          startKeyEdit()
+                          keyInputRef.current?.focus()
+                        }}
                       >
                         {t('llm.credential.setCta')}
                       </Button>
@@ -724,7 +936,6 @@ export function ProviderModal({
                     <p className={styles.keyUnknown}>{t('llm.field.keyUnknownHint')}</p>
                   )
                 )}
-                {keyConfigured && <Badge tone="ok">{t('apiKeySet')}</Badge>}
               </section>
 
               <section className={styles.section}>
@@ -761,6 +972,15 @@ export function ProviderModal({
           </div>
         </footer>
       </div>
+      <ConfirmDialog
+        open={keyClearOpen}
+        title={t('keyClearTitle')}
+        desc={t('keyClearDesc', { ref: effectiveKeyRef })}
+        confirmLabel={t('removeKey')}
+        danger
+        onConfirm={() => void clearKey()}
+        onCancel={() => setKeyClearOpen(false)}
+      />
     </div>
   )
 }

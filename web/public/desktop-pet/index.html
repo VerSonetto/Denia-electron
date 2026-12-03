@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Denia</title>
+  <link rel="stylesheet" href="pet.css">
+  <script defer src="pet.js"></script>
+</head>
+<body>
+  <button id="pet" type="button" data-mood="idle" aria-label="桌宠">
+    <span class="pose" aria-hidden="true">
+      <img alt="" draggable="false">
+      <svg class="expression" viewBox="0 0 48 48" shape-rendering="crispEdges" focusable="false">
+        <g class="lids"><path fill="#3d384f" d="M16 18h5v5h-5zM28 18h5v5h-5z"/><path fill="#efcf87" d="M16 20h1v1h3v-1h1v2h-5zM28 20h1v1h3v-1h1v2h-5z"/></g>
+        <g class="hearts"><path fill="#733d53" d="M32 3h3v1h1V3h3v1h1v3h-1v1h-1v1h-1v1h-2V9h-1V8h-1V7h-1z"/><path fill="#ffacb0" d="M33 4h2v1h2V4h2v2h-1v1h-1v1h-2V7h-1V6h-1z"/><path fill="#ffeab7" d="M42 10h1v1h1v1h-1v1h-1v-1h-1v-1h1z"/></g>
+        <g class="snooze" fill="#d5c6ea"><path d="M33 6h5v2h-1v1h-1v1h2v1h-5V9h1V8h1V7h-2zM40 1h5v2h-1v1h-1v1h2v1h-5V4h1V3h1V2h-2z"/></g>
+      </svg>
+    </span>
+  </button>
+  <button id="notice" type="button" hidden aria-live="polite" aria-atomic="true"></button>
+</body>
+</html>

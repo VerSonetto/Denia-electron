@@ -21,10 +21,40 @@ interface ElectronWindowBridge {
   onMaximizedChange(listener: (maximized: boolean) => void): () => void
 }
 
+export interface DesktopPetState {
+  enabled: boolean
+  scale: 2 | 3 | 4
+  preset: 'inkling' | 'moontide' | 'lantern-snail' | `user:${string}`
+  userPets: { id: `user:${string}`; name: string; style: 'smooth' | 'pixel' }[]
+  notifySound: boolean
+  notices: 'off' | 'bubble'
+}
+
+export interface DesktopPetBridge {
+  getState(): Promise<DesktopPetState>
+  setEnabled(enabled: boolean): Promise<DesktopPetState>
+  setScale(scale: DesktopPetState['scale']): Promise<DesktopPetState>
+  setPreset(preset: DesktopPetState['preset']): Promise<DesktopPetState>
+  setNotices(mode: DesktopPetState['notices']): Promise<DesktopPetState>
+  onChange(listener: (state: DesktopPetState) => void): () => void
+  preview(preset: DesktopPetState['preset']): Promise<string | null>
+}
+
+export interface DesktopNotificationState {
+  enabled: boolean
+}
+
+export interface DesktopNotificationsBridge {
+  get(): Promise<DesktopNotificationState>
+  set(enabled: boolean): Promise<DesktopNotificationState>
+  onChange(listener: (state: DesktopNotificationState) => void): () => void
+  onChime(listener: (kind: 'done' | 'failed' | 'approval' | 'question') => void): () => void
+}
+
 declare global {
   interface Window {
     /** Injected by the Electron preload; absent in browsers. */
-    deniaDesktop?: { kind: 'electron'; window: ElectronWindowBridge }
+    deniaDesktop?: { kind: 'electron'; window: ElectronWindowBridge; pet?: DesktopPetBridge; notifications?: DesktopNotificationsBridge }
   }
 }
 
