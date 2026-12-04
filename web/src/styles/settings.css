@@ -10,14 +10,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: none;
   border-radius: 999px;
   background: transparent;
   cursor: pointer;
   transition: background 0.15s var(--ease);
+}
+
+/* 圆环与同排 16px 图标等重:14px 的环在一排 32px 的胶囊里显得偏小。 */
+.cm-trigger svg {
+  width: 16px;
+  height: 16px;
 }
 
 .cm-trigger:hover {

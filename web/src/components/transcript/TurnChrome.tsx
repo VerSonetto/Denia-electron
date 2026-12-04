@@ -21,11 +21,14 @@ import { classifyTurn, failurePhraseKey, type TurnOutcome, type TurnSeverity } f
 export function TurnChrome({
   node,
   cwd = null,
+  sessionId,
   onLoopContinue,
 }: {
   node: Extract<TranscriptNode, { kind: 'turn-end' }>
   /** 会话头 cwd:产物行里相对路径的锚点。 */
   cwd?: string | null
+  /** 会话 id:读取后端按轮次记录的净变更。 */
+  sessionId?: string
   /** 死循环提示行点「继续」:自动发送继续消息。 */
   onLoopContinue?: () => void
 }) {
@@ -88,6 +91,7 @@ export function TurnChrome({
           files={node.produced}
           cwd={cwd}
           turn={node.turn}
+          {...(sessionId ? { sessionId } : {})}
           interrupted={interrupted}
         />
       )}

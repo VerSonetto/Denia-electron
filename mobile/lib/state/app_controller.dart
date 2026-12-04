@@ -80,6 +80,9 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   List<SessionSummary> _sessions = const [];
   Set<String> _runningIds = <String>{};
   List<ProjectRecord> _projects = const [];
+  String? _managedRoot;
+  int _knowledgeRevision = 0;
+  int _projectsGeneration = 0;
   ModelCatalog? _catalog;
   String? _catalogError;
   Future<ModelCatalog?>? _catalogFuture;
@@ -91,6 +94,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _globalReconnect;
   Timer? _globalSseProbe;
   Timer? _refreshDebounce;
+  Timer? _knowledgeNotifyTimer;
   int _globalGeneration = 0;
   int _globalConnection = 0;
   int _globalAttempt = 0;
@@ -111,6 +115,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   List<SessionSummary> get sessions => List.unmodifiable(_sessions);
   Set<String> get runningIds => Set.unmodifiable(_runningIds);
   List<ProjectRecord> get projects => List.unmodifiable(_projects);
+  String? get managedRoot => _managedRoot;
+  int get knowledgeRevision => _knowledgeRevision;
   ModelCatalog? get catalog => _catalog;
   String? get catalogError => _catalogError;
   bool get sessionsLoading => _sessionsLoading;
@@ -492,6 +498,10 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     _replaceServer(updated);
     _sessions = const [];
     _runningIds = <String>{};
+    _projects = const [];
+    _managedRoot = null;
+    _projectsGeneration += 1;
+    _knowledgeRevision += 1;
     _phase = AppPhase.online;
     _lastError = null;
     notifyListeners();
@@ -652,16 +662,37 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _loadProjects() async {
     final api = _api;
     if (api == null) return;
+    final generation = ++_projectsGeneration;
     try {
-      final projects = await api.listProjects();
-      if (_disposed) return;
-      _projects = projects;
+      final listing = await api.projectListing();
+      if (_disposed || generation != _projectsGeneration) return;
+      _projects = listing.projects;
+      _managedRoot = listing.managedRoot;
       notifyListeners();
     } on ApiException catch (error) {
       if (error.isAuthFailure) _markAuthLost();
     } catch (_) {
       // The session list still works without the project registry.
     }
+  }
+
+  /// Create a workspace on the connected desktop and make it available to the
+  /// session picker immediately. Throws so the creator sheet can show the
+  /// host's reason instead of a generic failure.
+  Future<ProjectRecord> createProject({
+    required String title,
+    List<String> dirs = const [],
+  }) async {
+    final api = _api;
+    if (api == null) throw TransportException('尚未连接到桌面端');
+    final project = await api.createProject(title: title, dirs: dirs);
+    _projects = [
+      project,
+      ..._projects.where((entry) => entry.id != project.id),
+    ];
+    if (!_disposed) notifyListeners();
+    unawaited(_loadProjects());
+    return project;
   }
 
   /// Loads the model catalog once, sharing one in-flight request between the
@@ -995,6 +1026,15 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       case 'sessions-updated':
         _debounceRefresh();
         return;
+      case 'knowledge-updated':
+        _knowledgeRevision += 1;
+        // Crawls report every page; coalesce the UI notification so the
+        // session list does not rebuild on each progress tick.
+        _knowledgeNotifyTimer?.cancel();
+        _knowledgeNotifyTimer = Timer(const Duration(milliseconds: 250), () {
+          if (!_disposed) notifyListeners();
+        });
+        return;
       case 'running-snapshot':
         final ids = asStringList(event['ids']);
         _runningIds = ids.toSet();
@@ -1021,6 +1061,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 350), () {
       unawaited(refreshSessions());
+      unawaited(_loadProjects());
     });
   }
 
@@ -1038,6 +1079,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     _globalReconnect = null;
     _refreshDebounce?.cancel();
     _refreshDebounce = null;
+    _knowledgeNotifyTimer?.cancel();
+    _knowledgeNotifyTimer = null;
   }
 
   static int _backoffSeconds(int attempt) {

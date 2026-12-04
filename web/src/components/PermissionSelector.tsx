@@ -120,7 +120,7 @@ export function PermissionSelector({
         onClick={() => setOpen(!open)}
       >
         <span className="permission-chip-icon">
-          <ActiveIcon size={13} />
+          <ActiveIcon size={14} />
         </span>
         <span className="permission-chip-name">{t(active.nameKey)}</span>
         <IconChevronDown size={10} />

@@ -1043,8 +1043,10 @@ const zh = {
   producedFilesMore: '+{count} 个文件',
   producedFilesOpenFolder: '打开 {name} 所在文件夹',
   producedFilesOpenFile: '打开 {name}',
-  // 收尾变更卡片:标题说清"改了什么"(新建/编辑/几个文件),副标题是 ±行数;
-  // 悬停时副标题换成「查看变更」,因为用户悬停时想的是"我要看哪里"。
+  // 收尾变更卡片:标题只说"变更了哪个/几个文件",不从 write 操作推断新建;
+  // 副标题是 ±行数。具体差异在审查面板,单文件也不在对话里铺代码。
+  turnDiffChangedOne: '变更 {name}',
+  turnDiffChanged: '本轮变更 · {count} 个文件',
   turnDiffCreated: '新建 {name}',
   turnDiffEditedOne: '编辑 {name}',
   turnDiffEdited: '编辑 {count} 个文件',
@@ -1053,16 +1055,23 @@ const zh = {
   turnDiffShowMore: '再显示 {count} 个文件',
   turnDiffCollapse: '收起',
   turnDiffOpenFile: '打开 {name}',
+  turnDiffPreviewOpen: '在审查面板查看',
   // 中断轮次的标记:已落盘的文件照样列出来,但要让用户看得出这轮没跑完
   // —— 半路的产物与跑完的产物不是一回事。
   turnDiffPartial: '· 中断前',
   turnDiffPartialHint: '本轮未正常结束,以上是中断前已落盘的改动',
+  turnDiffCoveragePartial: '· 部分记录',
+  turnDiffCoverageHint: '本轮有文件过大、二进制或未能完整捕获的改动',
   turnDiffViewInReview: '在审查面板查看 {name} 的改动',
   // 审查面板的「本轮」来源:不依赖 git,数据来自对话里的变更卡片。
   // 非 git 项目里它是唯一能看到 diff 的地方。
   reviewSourceTurn: '本轮',
+  reviewTurnLabel: '第 {turn} 轮变更',
+  reviewTurnCoverage: '基于文件工具记录；命令产生的未跟踪改动可能未包含',
   reviewTurnEmpty: '本轮没有文件改动',
   reviewTurnNoDiff: '这一轮没有留下可展示的差异',
+  reviewTurnBinary: '二进制文件，未展示差异',
+  reviewTurnTooLarge: '文件过大，未展示差异',
   currentModel: '当前模型',
 
   messageBranch: '在新对话中分支',
@@ -2787,6 +2796,8 @@ const en: typeof zh = {
   producedFilesMore: '+{count} files',
   producedFilesOpenFolder: 'Open folder containing {name}',
   producedFilesOpenFile: 'Open {name}',
+  turnDiffChangedOne: 'Changed {name}',
+  turnDiffChanged: 'Changed {count} files this turn',
   turnDiffCreated: 'Created {name}',
   turnDiffEditedOne: 'Edited {name}',
   turnDiffEdited: 'Edited {count} files',
@@ -2795,12 +2806,19 @@ const en: typeof zh = {
   turnDiffShowMore: 'Show {count} more files',
   turnDiffCollapse: 'Collapse',
   turnDiffOpenFile: 'Open {name}',
+  turnDiffPreviewOpen: 'View in review panel',
   turnDiffPartial: '· before interrupt',
   turnDiffPartialHint: "This turn didn't finish; these are the changes written before it stopped",
+  turnDiffCoveragePartial: '· partial record',
+  turnDiffCoverageHint: 'Some files were too large, binary, or not fully captured this turn',
   turnDiffViewInReview: "View {name}'s changes in the review panel",
   reviewSourceTurn: 'This turn',
+  reviewTurnLabel: 'Turn {turn} changes',
+  reviewTurnCoverage: 'Based on file-tool records; untracked command changes may be missing',
   reviewTurnEmpty: 'No file changes this turn',
   reviewTurnNoDiff: 'No diff to show for this file',
+  reviewTurnBinary: 'Binary file; no diff shown',
+  reviewTurnTooLarge: 'File is too large; no diff shown',
   currentModel: 'Current model',
 
   messageBranch: 'Branch into a new conversation',

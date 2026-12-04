@@ -46,6 +46,14 @@ export interface FileHistoryBackend {
   trackBeforeWrite(file: string): void
 }
 
+/**
+ * Per-turn net-change recorder. The driver binds one instance to a turn and
+ * tools only report the path immediately before their first write.
+ */
+export interface TurnChangeBackend {
+  beforeWrite(file: string): void
+}
+
 export interface ToolContext {
   sessionId: string
   /** The model call this execution belongs to (used by live output events). */
@@ -71,6 +79,8 @@ export interface ToolContext {
   jobs?: BackgroundJobs
   /** File-history backend: back up the original bytes before a write tool runs. */
   fileHistory?: FileHistoryBackend
+  /** Optional per-turn net-change recorder. */
+  turnChanges?: TurnChangeBackend
   /** Log-only event sink (todo snapshots, live bash output). */
   emit(event: SessionEvent): void
   /** Session-wide read de-duplication state (absent in tests without a driver). */

@@ -13,7 +13,15 @@
   border-radius: var(--r-md);
   box-shadow: var(--shadow-float);
   animation: model-menu-in 0.16s var(--ease);
+  /* 填充色跟随档位(与 chip 上的竖线同一组 --effort-rank-*):打开浮层时
+     看到的颜色就是控件上那根竖线的颜色,不再出现"竖线琥珀、滑块蓝"的错位。 */
+  --effort-color: var(--effort-rank-0);
 }
+.effort-popover[data-rank='1'] { --effort-color: var(--effort-rank-1); }
+.effort-popover[data-rank='2'] { --effort-color: var(--effort-rank-2); }
+.effort-popover[data-rank='3'] { --effort-color: var(--effort-rank-3); }
+.effort-popover[data-rank='4'] { --effort-color: var(--effort-rank-4); }
+.effort-popover[data-rank='5'] { --effort-color: var(--effort-rank-5); }
 .effort-popover-head {
   display: flex;
   flex-direction: column;
@@ -74,7 +82,7 @@
   height: 100%;
   border-radius: 12px 0 0 12px;
   overflow: hidden;
-  background: var(--effort-blue);
+  background: var(--effort-color, var(--effort-blue));
   transition: background-color var(--effort-motion-duration) var(--effort-motion-easing);
 }
 .effort-slider[data-off='true'] .effort-range { background: var(--label-tertiary); }
@@ -131,7 +139,7 @@
 .effort-input::before { content: ''; position: absolute; inset: -3px; border-radius: 50%; }
 .effort-slider[data-dragging='true'] .effort-input,
 .effort-slider[data-dragging='true'] .effort-tick { cursor: grabbing; }
-.effort-slider-container[data-keyboard-focused='true'] .effort-knob { outline: 2px solid var(--effort-blue); outline-offset: 0; }
+.effort-slider-container[data-keyboard-focused='true'] .effort-knob { outline: 2px solid var(--effort-color, var(--effort-blue)); outline-offset: 0; }
 .effort-popover-desc { padding: 6px 8px 2px; font-size: 11px; line-height: 1.45; color: var(--label-tertiary); }
 .effort-announcement {
   position: absolute;

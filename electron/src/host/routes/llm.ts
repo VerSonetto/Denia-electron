@@ -11,16 +11,24 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AppConfig } from '../../config.ts'
 import { findProvider, loadCredentialRefs } from '../../config.ts'
 import { errorMessage, isRecord } from '../../core/util.ts'
-import type { ChatMessage, ChatRole } from '../../core/wire.ts'
+import type { ChatMessage, ChatRole, Envelope } from '../../core/wire.ts'
 import { geminiBaseURL, geminiModelID } from '../../llm/gemini-generate-content.ts'
 import { streamFor } from '../../llm/index.ts'
+import {
+  PROMPT_OPTIMIZE_SYSTEM,
+  buildRecentContext,
+  cleanOptimizedPrompt,
+} from '../../llm/prompt-optimizer.ts'
 import { LlmRequestError } from '../../llm/types.ts'
+import type { SessionStore } from '../../session/store.ts'
 import { HEARTBEAT_MS } from '../events.ts'
 import { apiError, json, readJson, sseHeaders, writeSse, writeSseEvent } from '../http.ts'
 
 export interface LlmApiContext {
   home: string
   config: () => AppConfig
+  /** Read-only access to session logs for prompt-optimizer context. */
+  store: SessionStore
 }
 
 /** 模型展示序:名称首字母升序(中文按拼音),同名再按 id 保证稳定。 */
@@ -144,6 +152,10 @@ export async function handleLlmApi(
     }
     return true
   }
+  if (pathname === '/api/llm/prompt-optimize' && method === 'POST') {
+    await handlePromptOptimize(ctx, req, res)
+    return true
+  }
   if (pathname === '/api/llm/chat' && method === 'POST') {
     await handleChat(ctx, req, res)
     return true
@@ -180,6 +192,144 @@ function failureOf(error: unknown): { code: string; message: string; status?: nu
     }
   }
   return { code: 'chat/failed', message: errorMessage(error) }
+}
+
+const MAX_OPTIMIZE_PROMPT_CHARS = 64 * 1024
+const MAX_OPTIMIZE_CONTEXT_CHARS = 24_000
+const OPTIMIZE_PAGE_EVENTS = 400
+const OPTIMIZE_PAGE_TURNS = 6
+
+/** Walk back only as far as six turn heads; mirrors the web console's window. */
+function recentSessionEvents(store: SessionStore, sessionId: string): Envelope[] {
+  let before: number | undefined
+  let collected: Envelope[] = []
+  for (let page = 0; page < 4; page += 1) {
+    const data = store.readPage(sessionId, before, OPTIMIZE_PAGE_EVENTS)
+    if (!data || data.events.length === 0) break
+    collected = [...data.events, ...collected]
+    const turns = collected.reduce(
+      (count, event) => (event.type === 'turn-start' ? count + 1 : count),
+      0,
+    )
+    if (turns >= OPTIMIZE_PAGE_TURNS || !data.hasMoreBefore) break
+    before = data.events[0]?.seq
+  }
+  return collected
+}
+
+/**
+ * Rewrite a composer draft with the session's current model.
+ *
+ * Native clients use this instead of reimplementing the optimizer prompt.
+ * The response is a single JSON object because the composer wants the final
+ * text, not token-by-token rendering; aborting the HTTP request still stops
+ * the upstream stream.
+ */
+async function handlePromptOptimize(
+  ctx: LlmApiContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const body = await readJson(req)
+  const prompt = typeof body.prompt === 'string' ? body.prompt : ''
+  if (prompt.trim() === '') {
+    apiError(res, 400, 'optimize/empty', '请输入要优化的提示词')
+    return
+  }
+  if (Array.from(prompt).length > MAX_OPTIMIZE_PROMPT_CHARS) {
+    apiError(res, 400, 'optimize/too-long', '提示词过长，无法优化')
+    return
+  }
+  const providerId = typeof body.provider === 'string' ? body.provider.trim() : ''
+  const modelId = typeof body.model === 'string' ? body.model.trim() : ''
+  if (!providerId || !modelId) {
+    apiError(res, 400, 'chat/incomplete', 'provider 与 model 不能为空')
+    return
+  }
+  const provider = findProvider(ctx.config(), providerId)
+  if (!provider) {
+    apiError(res, 400, 'chat/unknown-provider', `未知的模型提供商:${providerId}`)
+    return
+  }
+  const model = provider.models.find((entry) => entry.id === modelId)
+  if (!model && provider.models.length > 0) {
+    apiError(res, 400, 'chat/unknown-model', `模型 ${modelId} 不在 ${provider.name} 的模型列表中`)
+    return
+  }
+  const reasoningEffort =
+    typeof body.reasoningEffort === 'string' && body.reasoningEffort.trim() !== ''
+      ? body.reasoningEffort.trim()
+      : undefined
+  if (
+    reasoningEffort &&
+    model?.reasoningEfforts &&
+    model.reasoningEfforts.length > 0 &&
+    !model.reasoningEfforts.includes(reasoningEffort)
+  ) {
+    apiError(
+      res,
+      400,
+      'chat/unsupported-reasoning-effort',
+      `模型 ${modelId} 不支持推理强度 ${reasoningEffort}`,
+    )
+    return
+  }
+
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+  let recentContext: string | undefined
+  if (sessionId !== '') {
+    try {
+      const events = recentSessionEvents(ctx.store, sessionId)
+      const built = buildRecentContext(events)
+      if (built.trim() !== '') {
+        recentContext = built.length > MAX_OPTIMIZE_CONTEXT_CHARS
+          ? built.slice(built.length - MAX_OPTIMIZE_CONTEXT_CHARS)
+          : built
+      }
+    } catch {
+      /* history is optional; a malformed log must not block optimization */
+    }
+  }
+
+  const controller = new AbortController()
+  const onClose = (): void => {
+    if (!res.writableEnded) controller.abort()
+  }
+  res.on('close', onClose)
+  let text = ''
+  try {
+    for await (const chunk of streamFor({
+      provider,
+      model: modelId,
+      messages: [{
+        role: 'user',
+        content: JSON.stringify({
+          draft: prompt,
+          ...(recentContext === undefined ? {} : { recentContext }),
+        }),
+      }],
+      tools: [],
+      signal: controller.signal,
+      system: PROMPT_OPTIMIZE_SYSTEM,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    })) {
+      if (chunk.type === 'text-delta') text += chunk.text
+    }
+    if (controller.signal.aborted || res.destroyed) return
+    const cleaned = cleanOptimizedPrompt(text, prompt)
+    if (cleaned.trim() === '') {
+      apiError(res, 502, 'optimize/empty-result', '优化结果为空，请重试')
+      return
+    }
+    json(res, 200, { prompt: cleaned })
+  } catch (error) {
+    if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
+      const failure = failureOf(error)
+      apiError(res, failure.status ?? 502, failure.code, failure.message)
+    }
+  } finally {
+    res.off('close', onClose)
+  }
 }
 
 async function handleChat(

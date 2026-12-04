@@ -196,7 +196,7 @@ export function ComposerEffortControl({ efforts, value, disabled, onChange }: {
       </button>
       {open && <>
         <div className="menu-backdrop" onClick={() => close(true)} />
-        <div className="effort-popover" id={dialogId} role="dialog" aria-label={t('effortControlHint')} ref={popoverRef} style={popoverStyle}>
+        <div className="effort-popover" id={dialogId} role="dialog" aria-label={t('effortControlHint')} ref={popoverRef} style={popoverStyle} data-rank={rank}>
           <div className="effort-popover-head">
             <span className="effort-popover-value">{label}</span>
             <span className="effort-popover-title">{t('reasoningLabel')}</span>

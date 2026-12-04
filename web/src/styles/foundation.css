@@ -68,8 +68,18 @@
 
   /* 输入卡片:刻意不画边框,轮廓只由底色 + 这层极淡阴影成形。深色底上
      一道内嵌高光就够(外投影在近黑底色上看不见,只会糊成一圈脏边)。 */
-  --composer-shadow: inset 0 0 1px #ffffff33;
-  --composer-shadow-focus: inset 0 0 1px #ffffff4d;
+  --composer-shadow: 0 0 0 1px #ffffff14, inset 0 1px 0 #ffffff0a;
+  --composer-shadow-focus: 0 0 0 1px #ffffff2b, inset 0 1px 0 #ffffff14;
+
+  /* 思考强度档位色:按**绝对等级**映射(关闭 → 蓝 → 青 → 琥珀 → 橙 → 紫),
+     同一档位跨模型同色。chip 上的竖线与浮层里的滑块填充共用这一组,
+     两处永远同色(过去 chip 是琥珀、滑块却是蓝,读起来像两个控件)。 */
+  --effort-rank-0: var(--label-tertiary);
+  --effort-rank-1: #4d9dfd;
+  --effort-rank-2: #2fb8a6;
+  --effort-rank-3: #e0a527;
+  --effort-rank-4: #eb7f36;
+  --effort-rank-5: #8b5cf6;
 
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
   /* 字体分三轨,各管各的语义:
@@ -183,10 +193,11 @@
     --shadow-lv2: 0 1px 0 rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
     --shadow-float: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 16px 40px rgba(0, 0, 0, 0.1);
 
-    /* 白底卡片:三层递进 —— 一道 1px 描边定轮廓,一层近影交代厚度,
-       一层大扩散的极淡投影托住整张卡。 */
-    --composer-shadow: 0 0 0 1px #0000000a, 0 2px 8px #0000000a, 0 4px 80px 8px #00000006;
-    --composer-shadow-focus: 0 0 0 1px #00000012, 0 2px 10px #0000000f, 0 4px 80px 8px #0000000a;
+    /* 浅色卡片:底色与页面同为 #fdfcf9 —— 轮廓**只**由这层阴影成形,
+       卡片不靠比页面更亮来吸引视线。一道 1px 描边定形,一层近影交代厚度,
+       一层大扩散的极淡投影把卡从纸面上轻轻托起。 */
+    --composer-shadow: 0 0 0 1px #00000017, 0 1px 2px #0000000a, 0 6px 24px #0000000f;
+    --composer-shadow-focus: 0 0 0 1px #0000002e, 0 1px 2px #0000000f, 0 8px 28px #00000014;
 
     color-scheme: light;
   }
@@ -252,10 +263,11 @@
   --shadow-lv2: 0 1px 0 rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
   --shadow-float: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 16px 40px rgba(0, 0, 0, 0.1);
 
-  /* 白底卡片:三层递进 —— 一道 1px 描边定轮廓,一层近影交代厚度,
-     一层大扩散的极淡投影托住整张卡。 */
-  --composer-shadow: 0 0 0 1px #0000000a, 0 2px 8px #0000000a, 0 4px 80px 8px #00000006;
-  --composer-shadow-focus: 0 0 0 1px #00000012, 0 2px 10px #0000000f, 0 4px 80px 8px #0000000a;
+  /* 浅色卡片:底色与页面同为 #fdfcf9 —— 轮廓**只**由这层阴影成形,
+     卡片不靠比页面更亮来吸引视线。一道 1px 描边定形,一层近影交代厚度,
+     一层大扩散的极淡投影把卡从纸面上轻轻托起。 */
+  --composer-shadow: 0 0 0 1px #00000017, 0 1px 2px #0000000a, 0 6px 24px #0000000f;
+  --composer-shadow-focus: 0 0 0 1px #0000002e, 0 1px 2px #0000000f, 0 8px 28px #00000014;
 
   color-scheme: light;
 }

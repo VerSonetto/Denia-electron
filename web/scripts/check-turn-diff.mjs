@@ -21,6 +21,7 @@ mkdirSync(outDir, { recursive: true })
 const bundle = join(outDir, 'turn-diff.mjs')
 const fileOpenStub = join(outDir, 'fileOpen.stub.mjs')
 const reviewStub = join(outDir, 'reviewOpen.stub.mjs')
+const turnChangesStub = join(outDir, 'turnChanges.stub.mjs')
 
 /**
  * 两个"打开"动作的桩。
@@ -41,12 +42,16 @@ export function useFileOpen() { return openProjectFile }
 writeFileSync(reviewStub, `
 export function registerOpenReview() { return () => {} }
 export function useOpenReview() {
-  return () => {
-    const bag = (globalThis.__turnDiffOpens ??= { files: [], review: 0 })
+  return (options) => {
+    const bag = (globalThis.__turnDiffOpens ??= { files: [], review: 0, reviewOptions: [] })
     bag.review += 1
+    bag.reviewOptions.push(options)
     return true
   }
 }
+`)
+writeFileSync(turnChangesStub, `
+export function useTurnChangeRecord() { return globalThis.__turnChangeRecord ?? null }
 `)
 
 /** 把 ../fileOpen 与 ../reviewOpen 换成桩(esbuild 的 alias 只认包名,
@@ -57,8 +62,9 @@ const stubPlugin = {
     const stubs = new Map([
       [join(srcRoot, 'fileOpen.ts'), fileOpenStub],
       [join(srcRoot, 'reviewOpen.ts'), reviewStub],
+      [join(srcRoot, 'turnChangesStore.ts'), turnChangesStub],
     ])
-    pluginBuild.onResolve({ filter: /^\.\.\/(fileOpen|reviewOpen)$/ }, (args) => {
+    pluginBuild.onResolve({ filter: /^\.\.\/(fileOpen|reviewOpen|turnChangesStore)$/ }, (args) => {
       const target = join(dirname(args.resolveDir), `${args.path.slice(3)}.ts`)
       const stub = stubs.get(target.replace(/\\/g, '/')) ?? stubs.get(target)
       if (!stub) return null
@@ -147,7 +153,7 @@ const many = [
   { path: 'web/src/toolDisplay.ts', kind: 'edit', added: 2, removed: 2, diffs: [diff('toolDisplay.ts', 2, 2)] },
 ]
 
-/* ---- 单文件 ---- */
+/* ---- 单文件:同样是紧凑文件行,不把 diff 铺进对话流 ---- */
 await act(async () => {
   root.render(H(mod.TurnDiffCard, { files: single, cwd: 'D:/Denia' }))
   await settle()
@@ -158,13 +164,11 @@ await act(async () => {
     fail('单文件渲染出卡片', rootEl.innerHTML.slice(0, 300))
   } else {
     ok('单文件渲染出卡片')
-    check('标题点名文件', card.querySelector('.turn-diff-title').textContent, '编辑 fold.ts')
-    check('±行数汇总到副标题', card.querySelector('.turn-diff-sub-default').textContent, '+12−3')
-    check('悬停副标题给出下一步', card.querySelector('.turn-diff-sub-hover').textContent, '查看变更')
-    ok(`单文件不列文件列表(行内直接给 diff):${card.querySelector('.turn-diff-list') === null}`)
-    const inline = card.querySelector('.turn-diff-inline')
-    if (!inline) fail('单文件直接摊开行内 diff', '没有 .turn-diff-inline')
-    else ok('单文件直接摊开行内 diff')
+    check('标题点名文件', card.querySelector('.turn-diff-title').textContent, '变更 fold.ts')
+    check('±行数汇总到副标题', card.querySelector('.turn-diff-sub').textContent, '+12−3')
+    check('单文件也保留一行文件入口', card.querySelectorAll('.turn-diff-file').length, 1)
+    ok(`单文件不铺开代码:${card.querySelector('.turn-diff-inline') === null}`)
+    ok(`单文件不出现第二份文件列表:${card.querySelectorAll('.turn-diff-list').length === 1}`)
   }
 }
 
@@ -176,8 +180,8 @@ await act(async () => {
 {
   const card = rootEl.querySelector('.turn-diff-card')
   const rows = [...card.querySelectorAll('.turn-diff-file')]
-  check('标题给出文件数量', card.querySelector('.turn-diff-title').textContent, '编辑 5 个文件')
-  check('±行数按本轮累计汇总', card.querySelector('.turn-diff-sub-default').textContent, '+83−6')
+  check('标题给出文件数量', card.querySelector('.turn-diff-title').textContent, '本轮变更 · 5 个文件')
+  check('±行数按本轮累计汇总', card.querySelector('.turn-diff-sub').textContent, '+83−6')
   check('默认只列 3 个文件', rows.length, 3)
   const toggle = card.querySelector('.turn-diff-toggle')
   if (!toggle) fail('超出的文件以「再显示 N 个」收尾', '没有 .turn-diff-toggle')
@@ -210,7 +214,7 @@ await act(async () => {
   // pointerenter —— 用 pointerover 冒泡过去,React 的委托监听能收到。
   await act(async () => {
     row.dispatchEvent(new g.window.Event('pointerover', { bubbles: true }))
-    await settle()
+    await new Promise((r) => setTimeout(r, 760))
   })
   const preview = doc.querySelector('.turn-diff-preview')
   if (!preview) {
@@ -245,9 +249,9 @@ await act(async () => {
   check('离开浮层本体后关闭', doc.querySelector('.turn-diff-preview'), null)
 }
 
-/* ---- 三处点击区各走各的:头部→审查、文件行→读文件、文件夹钮→文件管理器 ---- */
+/* ---- 点击语义:头部/文件行→审查差异,次级按钮/Ctrl 点击→当前文件 ---- */
 {
-  globalThis.__turnDiffOpens = { files: [], review: 0 }
+  globalThis.__turnDiffOpens = { files: [], review: 0, reviewOptions: [] }
   const card = rootEl.querySelector('.turn-diff-card')
 
   // 头部整行可点(那层透明覆盖层)→ 审查面板。
@@ -258,8 +262,9 @@ await act(async () => {
   })
   check('点头部打开审查面板', globalThis.__turnDiffOpens.review, 1)
   check('点头部不误开文件', globalThis.__turnDiffOpens.files, [])
+  check('点头部不带文件定位', globalThis.__turnDiffOpens.reviewOptions[0].focusPath, undefined)
 
-  // 尾部的「查看变更」按钮:同样去审查面板,但不该被下层覆盖层吃两次。
+  // 尾部的「查看变更」按钮:同样去审查面板,但不应被下层覆盖层吃两次。
   await act(async () => {
     card.querySelector('.turn-diff-view-btn')
       .dispatchEvent(new g.window.MouseEvent('click', { bubbles: true }))
@@ -267,14 +272,33 @@ await act(async () => {
   })
   check('「查看变更」按钮同样去审查面板', globalThis.__turnDiffOpens.review, 2)
 
-  // 文件行 → 打开该文件(不是审查面板)。
+  // 文件行主点击 → 审查面板并定位该文件,不再默认打开全文。
   await act(async () => {
     card.querySelector('.turn-diff-file-main')
       .dispatchEvent(new g.window.MouseEvent('click', { bubbles: true }))
     await settle()
   })
-  check('点文件行打开该文件', globalThis.__turnDiffOpens.files, ['web/src/fold.ts'])
-  check('点文件行不打开审查面板', globalThis.__turnDiffOpens.review, 2)
+  check('点文件行进入审查面板', globalThis.__turnDiffOpens.review, 3)
+  check('点文件行带上定位路径', globalThis.__turnDiffOpens.reviewOptions.at(-1).focusPath, 'web/src/fold.ts')
+  check('点文件行不打开当前文件', globalThis.__turnDiffOpens.files, [])
+
+  // 次级按钮才是打开当前文件。
+  await act(async () => {
+    card.querySelector('.turn-diff-file-action')
+      .dispatchEvent(new g.window.MouseEvent('click', { bubbles: true }))
+    await settle()
+  })
+  check('次级按钮打开当前文件', globalThis.__turnDiffOpens.files, ['web/src/fold.ts'])
+  check('次级按钮不重复打开审查', globalThis.__turnDiffOpens.review, 3)
+
+  // Ctrl/Cmd 点击主行保留“打开文件”的快捷方式。
+  await act(async () => {
+    card.querySelector('.turn-diff-file-main')
+      .dispatchEvent(new g.window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    await settle()
+  })
+  check('Ctrl 点击主行打开当前文件', globalThis.__turnDiffOpens.files, ['web/src/fold.ts', 'web/src/fold.ts'])
+  check('Ctrl 点击不重复打开审查', globalThis.__turnDiffOpens.review, 3)
 }
 
 /* ---- 无产物不渲染 ---- */
@@ -305,6 +329,44 @@ check('没有产物时不渲染任何东西', rootEl.querySelector('.turn-diff-c
     await settle()
   })
   check('正常完成的轮次不挂中断标记', rootEl.querySelector('.turn-diff-partial'), null)
+}
+
+/* ---- 后端净变更记录:覆盖工具回退的累计数字 ---- */
+{
+  globalThis.__turnChangeRecord = {
+    turn: 9,
+    status: 'recorded',
+    source: 'file-tools',
+    files: [
+      {
+        path: 'src/fold.ts',
+        kind: 'modified',
+        added: 5,
+        removed: 2,
+        hunks: [diff('fold.ts', 2, 5)],
+      },
+    ],
+    added: 5,
+    removed: 2,
+    truncated: false,
+    at: 1,
+  }
+  await act(async () => {
+    root.render(H(mod.TurnDiffCard, {
+      files: [
+        { path: 'src/fold.ts', kind: 'edit', added: 99, removed: 99, diffs: [diff('fold.ts', 99, 99)] },
+      ],
+      cwd: 'D:/Denia',
+      turn: 9,
+      sessionId: 'session-nine',
+    }))
+    await settle()
+  })
+  const card = rootEl.querySelector('.turn-diff-card')
+  check('净变更记录覆盖工具累计数字', card.querySelector('.turn-diff-sub').textContent, '+5−2')
+  check('文件类型由记录给出', card.querySelector('.turn-diff-file-kind').textContent, 'M')
+  check('记录只有一个文件行', card.querySelectorAll('.turn-diff-file').length, 1)
+  globalThis.__turnChangeRecord = null
 }
 
 console.log('')

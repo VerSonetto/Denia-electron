@@ -84,8 +84,30 @@ export class KnowledgeService {
   }
 
   remove(baseId: string): void {
+    const base = this.store.base(baseId)
+    if (base) {
+      // A delete during a crawl must stop the crawl first; otherwise its
+      // progress callback would keep writing into a base that no longer exists.
+      for (const source of base.sources) {
+        this.controllers.get(source.id)?.abort()
+        this.controllers.delete(source.id)
+      }
+    }
     this.store.deleteBase(baseId)
     this.notify(baseId)
+  }
+
+  /** Ignore updates for a base/source removed while an import was in flight. */
+  private updateSource(
+    baseId: string,
+    sourceId: string,
+    patch: Parameters<KnowledgeStore['updateSource']>[2],
+  ): void {
+    try {
+      this.store.updateSource(baseId, sourceId, patch)
+    } catch {
+      /* base or source was deleted */
+    }
   }
 
   private rawFile(baseId: string, sourceId: string): string {
@@ -214,7 +236,7 @@ export class KnowledgeService {
         .filter((doc) => doc.sourceId !== sourceId)
         .find((doc) => doc.hash === document.hash)
       if (existing) {
-        this.store.updateSource(baseId, sourceId, {
+        this.updateSource(baseId, sourceId, {
           status: 'error',
           error: `内容与已有文档重复：${existing.title}`,
           pagesDiscovered: 1,
@@ -224,14 +246,14 @@ export class KnowledgeService {
         return
       }
       this.store.replaceSourceDocuments(baseId, sourceId, [document])
-      this.store.updateSource(baseId, sourceId, {
+      this.updateSource(baseId, sourceId, {
         status: 'ready',
         error: undefined,
         pagesDiscovered: 1,
         pagesIndexed: 1,
       })
     } catch (error) {
-      this.store.updateSource(baseId, sourceId, {
+      this.updateSource(baseId, sourceId, {
         status: 'error',
         error: error instanceof Error ? error.message : String(error),
       })
@@ -254,7 +276,7 @@ export class KnowledgeService {
           const now = Date.now()
           if (now - lastReport < 600 && progress.indexed < progress.discovered) return
           lastReport = now
-          this.store.updateSource(baseId, sourceId, {
+          this.updateSource(baseId, sourceId, {
             pagesDiscovered: progress.discovered,
             pagesIndexed: progress.indexed,
           })
@@ -278,7 +300,7 @@ export class KnowledgeService {
       }
       this.store.replaceSourceDocuments(baseId, sourceId, documents)
       const failed = result.errors.length
-      this.store.updateSource(baseId, sourceId, {
+      this.updateSource(baseId, sourceId, {
         title: result.title || source.title,
         status: failed > 0 ? 'partial' : 'ready',
         error: failed > 0 ? `${failed} 个页面未能导入：${result.errors.slice(0, 3).join('；')}` : undefined,
@@ -289,7 +311,7 @@ export class KnowledgeService {
       const message = controller.signal.aborted
         ? '已取消导入'
         : error instanceof Error ? error.message : String(error)
-      this.store.updateSource(baseId, sourceId, {
+      this.updateSource(baseId, sourceId, {
         status: 'error',
         error: message,
         pagesIndexed: 0,

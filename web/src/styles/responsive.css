@@ -408,10 +408,11 @@
   flex-direction: column;
   width: 100%;
   overflow: visible;
-  --composer-radius: 22px;
+  /* 与停靠面板同族的圆角,略大 2px 保留「输入卡是这一列的主角」的份量。 */
+  --composer-radius: 18px;
   --composer-inset: 10px;
   gap: 0;
-  padding-top: 8px;
+  padding-top: 10px;
   border: 0 !important;
   border-radius: var(--composer-radius);
   background: var(--composer-surface);
@@ -438,10 +439,12 @@
   word-break: normal;
   overflow-wrap: break-word;
   cursor: text;
-  min-height: 52px;
+  min-height: 56px;
   /* 横向用 --composer-inset(而不是写死的 18px):它与下方控件架共用同一个
-     token,输入框内的文字与 + / 权限 / 模型 / 发送键自然落在同一条左轴上。 */
-  padding: 8px var(--composer-inset) 6px;
+     token,输入框内的文字与 + / 权限 / 模型 / 发送键自然落在同一条左轴上。
+     纵向:上 6px(卡片自己已给 10px,合计 16px 到首行文字)、下 10px —— 与
+     控件架的 4px 顶距合起来留 14px,正文与控件之间不再贴在一起。 */
+  padding: 6px var(--composer-inset) 10px;
   font-size: 15px;
   line-height: 26px;
   letter-spacing: 0.005em;
@@ -464,7 +467,7 @@
   word-break: normal;
   white-space: pre-wrap;
   overflow-wrap: break-word;
-  padding: 8px var(--composer-inset) 6px;
+  padding: 6px var(--composer-inset) 10px;
   font-family: inherit;
   font-size: 15px;
   line-height: 26px;
@@ -488,8 +491,8 @@
   justify-content: space-between;
   position: relative;
   z-index: 2;
-  gap: 6px 12px;
-  padding: 2px var(--composer-inset) var(--composer-inset);
+  gap: 4px 12px;
+  padding: 4px var(--composer-inset) var(--composer-inset);
   border-radius: 0 0 var(--composer-radius) var(--composer-radius);
   background: transparent;
 }
@@ -499,7 +502,7 @@
   align-items: center;
   flex: 0 1 auto;
   min-width: 0;
-  gap: 2px;
+  gap: 4px;
 }
 /* 右端:模型 → 思考强度 → 优化 → 上下文 → 发送。整组贴右,顺序即链路。 */
 .composer-right {
@@ -511,10 +514,11 @@
   flex: none;
   min-width: 0;
 }
+/* 模型名与强度竖线是一个整体(选模型时顺手调档),组内只留 2px。 */
 .composer-model-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   max-width: 100%;
   padding: 0;
@@ -526,8 +530,10 @@
   outline: 2px solid var(--label-tertiary);
   outline-offset: 2px;
 }
-/* 控件架统一"胶囊":圆角全开。22px 的卡片配上直角感的小圆角会显得两种语言
-   打架;整排胶囊 + 一枚实心圆发送键,是这套卡片的语法。 */
+/* 控件架统一"胶囊":圆角全开。18px 的卡片配上直角感的小圆角会显得两种语言
+   打架;整排胶囊 + 一枚实心圆发送键,是这套卡片的语法。尺寸也统一到 32px
+   —— 过去 + 是 28px、发送是 36px、图标钮还是 10px 圆角,一排里混了三种
+   几何,读起来像临时拼的。 */
 .prompt-bar .permission-chip { border-radius: 999px; min-height: 32px; }
 .prompt-bar .model-chip,
 .prompt-bar .effort-chip,
@@ -536,10 +542,10 @@
 .prompt-bar .effort-chip,
 .prompt-bar .effort-chip-static { min-width: 32px; }
 /* 添加文件:常驻一块浅灰底 —— 它是"写之前"的第一个动作,不该像 chip 那样
-   隐身(hover 才显形)。悬停再抬一档。28px 与同排 opt 钮同高,不抢发送键。 */
+   隐身(hover 才显形)。悬停再抬一档。32px 与同排控件等高,不抢发送键。 */
 .composer-add-btn.icon-btn {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
   background: var(--hover-fill);
   color: var(--label-secondary);
@@ -553,8 +559,8 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
-.composer-opt-btn { width: 32px; height: 32px; border-radius: 10px; }
-.prompt-bar .cm-trigger { width: 32px; height: 32px; border-radius: 10px; }
+.composer-opt-btn { width: 32px; height: 32px; border-radius: 999px; }
+.prompt-bar .cm-trigger { width: 32px; height: 32px; border-radius: 999px; }
 .prompt-bar .btn-send {
   width: 36px;
   height: 36px;
@@ -567,22 +573,24 @@
     opacity 0.15s var(--ease);
 }
 .prompt-bar .btn-send:not(:disabled):active { transform: scale(0.94); }
+/* 禁用态仍是这一排里最重的一块(实心灰),只是没有内容可发;箭头留在
+   tertiary 而不是 caption,空态下也还认得出"这是发送键"。 */
 .prompt-bar .btn-send:disabled {
   opacity: 1;
   background: var(--active-fill);
-  color: var(--label-caption);
+  color: var(--label-tertiary);
 }
 .prompt-bar .btn-send.stop { transform: none; }
 /* 附件行跟着输入区内容对齐(原来 16px,比编辑区多缩进一圈)。 */
-.composer-attachments { padding: 2px var(--composer-inset) 6px; }
+.composer-attachments { padding: 0 var(--composer-inset) 8px; }
 
 @media (max-width: 820px) {
-  .prompt-panel { padding-top: 6px; }
-  .prompt-panel .prompt-editor { padding: 8px var(--composer-inset) 4px; min-height: 56px; font-size: 16px; }
-  .prompt-panel .prompt-scroll::before { padding: 8px var(--composer-inset) 4px; font-size: 16px; }
+  .prompt-panel { padding-top: 8px; }
+  .prompt-panel .prompt-editor { padding: 6px var(--composer-inset) 10px; min-height: 56px; font-size: 16px; }
+  .prompt-panel .prompt-scroll::before { padding: 6px var(--composer-inset) 10px; font-size: 16px; }
   /* 手机:前置开关(+ / 权限)留在第一行,发送链整条换到第二行靠右 ——
      五个控件横着放不进 390px,与其让模型名吃掉发送键,不如让链路独占一行。 */
-  .prompt-bar { gap: 6px 4px; padding: 2px var(--composer-inset) var(--composer-inset); }
+  .prompt-bar { gap: 6px 4px; padding: 4px var(--composer-inset) var(--composer-inset); }
   .composer-left { flex: 1 1 auto; gap: 2px; }
   .composer-right { flex: 1 1 100%; justify-content: flex-end; gap: 6px; }
   /* 模型组吃掉行内余量(名字长了就省略号),后面四个控件保持自然宽度。 */

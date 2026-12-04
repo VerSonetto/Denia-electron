@@ -119,7 +119,15 @@ async function buildHost() {
     format: 'esm',
     target: 'node22',
     outfile: path.join(electronRoot, 'dist/main.js'),
-    external: ['electron', '@zhizhuodemao/patchright', '@lydell/node-pty', 'ws'],
+    external: [
+      'electron',
+      '@zhizhuodemao/patchright',
+      '@lydell/node-pty',
+      'ws',
+      // Keep native canvas bindings external, matching the production build.
+      '@napi-rs/canvas',
+      '@napi-rs/canvas*',
+    ],
     sourcemap: true,
     logLevel: 'info',
     banner: {

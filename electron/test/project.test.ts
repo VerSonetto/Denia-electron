@@ -101,6 +101,45 @@ test('project API keeps every directory and binds sessions to it', async () => {
   }
 })
 
+test('directory browsing and creation stay inside one child name', async () => {
+  const home = tempDir('denia-fs-home-')
+  const webDir = tempDir('denia-fs-web-')
+  const parent = tempDir('denia-fs-parent-')
+  fs.mkdirSync(path.join(parent, 'existing'))
+  const host = await startHost({ home, webDir, port: 0 })
+  try {
+    const listing = await fetch(`${host.baseUrl}/api/fs/dirs?path=${encodeURIComponent(parent)}`)
+    assert.equal(listing.status, 200)
+    const listingBody = (await listing.json()) as { dirs: string[] }
+    assert.ok(listingBody.dirs.includes('existing'))
+
+    const created = await fetch(`${host.baseUrl}/api/fs/mkdir`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: parent, name: '新目录' }),
+    })
+    assert.equal(created.status, 200)
+    assert.ok(fs.statSync(path.join(parent, '新目录')).isDirectory())
+
+    for (const name of ['..', 'a/b', 'a\\b', 'CON', '$hidden']) {
+      const rejected = await fetch(`${host.baseUrl}/api/fs/mkdir`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: parent, name }),
+      })
+      assert.equal(rejected.status, 400, `${name} must be rejected`)
+    }
+    const duplicate = await fetch(`${host.baseUrl}/api/fs/mkdir`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: parent, name: 'existing' }),
+    })
+    assert.equal(duplicate.status, 409)
+  } finally {
+    await host.close()
+  }
+})
+
 test('rewind restores files across every project directory', () => {
   const home = tempDir('denia-project-history-')
   const first = tempDir('denia-project-root-a-')

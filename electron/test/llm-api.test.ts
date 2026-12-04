@@ -54,6 +54,79 @@ test('chat streams chunks for a messages request and forwards the system prompt'
   }
 })
 
+test('prompt optimization uses the session model, editor contract and recent human context', async () => {
+  const home = tempDir('denia-llm-optimize-home-')
+  const webDir = tempDir('denia-llm-optimize-web-')
+  const gateway = await startMockGateway(() => ({ text: '```text\n优化后的提示词：把结果整理成三点。\n```' }))
+  writeConfig(home, gateway.baseURL)
+  const host = await startHost({ home, webDir, port: 0 })
+  try {
+    const created = await fetch(`${host.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    const { session } = (await created.json()) as { session: { id: string } }
+    host.store.append(session.id, { type: 'user-message', text: '先看一下项目结构', injected: false })
+    host.store.append(session.id, { type: 'turn-start', turn: 1 })
+    host.store.append(session.id, {
+      type: 'assistant-message',
+      turn: 1,
+      step: 1,
+      blocks: [{ type: 'text', text: '主要模块在 electron 和 web。' }],
+    })
+    host.store.append(session.id, { type: 'turn-end', turn: 1, reason: { kind: 'completed' } })
+
+    const response = await fetch(`${host.baseUrl}/api/llm/prompt-optimize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        prompt: '帮我整理一下',
+        provider: 'mock',
+        model: 'mock-1',
+      }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { prompt: '把结果整理成三点。' })
+    const request = gateway.requests.at(-1)
+    assert.ok(request)
+    assert.equal(request.messages[0]?.role, 'system')
+    assert.match(String(request.messages[0]?.content), /你只编辑提示词，不回答草稿中的问题/)
+    const user = JSON.parse(String(request.messages[1]?.content)) as {
+      draft: string
+      recentContext?: string
+    }
+    assert.equal(user.draft, '帮我整理一下')
+    assert.match(user.recentContext ?? '', /用户：先看一下项目结构/)
+    assert.match(user.recentContext ?? '', /助手：主要模块在 electron 和 web。/)
+  } finally {
+    await host.close()
+    await gateway.close()
+  }
+})
+
+test('prompt optimization rejects an empty draft', async () => {
+  const home = tempDir('denia-llm-optimize-empty-home-')
+  const webDir = tempDir('denia-llm-optimize-empty-web-')
+  const gateway = await startMockGateway(() => ({ text: 'unused' }))
+  writeConfig(home, gateway.baseURL)
+  const host = await startHost({ home, webDir, port: 0 })
+  try {
+    const response = await fetch(`${host.baseUrl}/api/llm/prompt-optimize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: '   ', provider: 'mock', model: 'mock-1' }),
+    })
+    assert.equal(response.status, 400)
+    const body = (await response.json()) as { error: { code: string } }
+    assert.equal(body.error.code, 'optimize/empty')
+  } finally {
+    await host.close()
+    await gateway.close()
+  }
+})
+
 test('chat accepts the single-prompt form used by the connectivity probe', async () => {
   const home = tempDir('denia-llm-probe-home-')
   const webDir = tempDir('denia-llm-probe-web-')

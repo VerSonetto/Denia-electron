@@ -48,9 +48,18 @@ const _suggestions = <ChatSuggestion>[
 /// Calm centered conversation hero evolved from Denia Desktop (`conversation.css`).
 /// Selecting a starter chip populates the composer draft for immediate refinement.
 class ChatEmptyState extends StatefulWidget {
-  const ChatEmptyState({super.key, required this.onSuggestion});
+  const ChatEmptyState({
+    super.key,
+    required this.onSuggestion,
+    this.bottomInset = 168,
+  });
 
   final ValueChanged<String> onSuggestion;
+
+  /// Space reserved for the live composer dock. The dock grows with knowledge
+  /// chips, approvals and large fonts, so the empty state takes the measured
+  /// height instead of a fixed 168px guess.
+  final double bottomInset;
 
   @override
   State<ChatEmptyState> createState() => _ChatEmptyStateState();
@@ -75,13 +84,11 @@ class _ChatEmptyStateState extends State<ChatEmptyState>
       builder: (context, constraints) {
         return SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(22, 24, 22, 168),
+          padding: EdgeInsets.fromLTRB(22, 24, 22, widget.bottomInset),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: (constraints.maxHeight - 192).clamp(
-                0,
-                double.infinity,
-              ),
+              minHeight: (constraints.maxHeight - widget.bottomInset - 24)
+                  .clamp(0, double.infinity),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,

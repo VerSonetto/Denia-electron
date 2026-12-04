@@ -14,6 +14,7 @@ import { TurnChrome } from './TurnChrome'
 export const NodeView = memo(function NodeView({
   node,
   cwd = null,
+  sessionId,
   onRewind,
   onFork,
   onLoopContinue,
@@ -22,6 +23,8 @@ export const NodeView = memo(function NodeView({
   node: TranscriptNode
   /** 会话头 cwd:收尾产物行里相对路径的锚点。 */
   cwd?: string | null
+  /** 会话 id:读取后端按轮次记录的净变更。 */
+  sessionId?: string
   onRewind?: (seq: number) => void
   onFork?: (seq: number) => void
   /** 死循环提示行点「继续」:自动发送继续消息。 */
@@ -68,7 +71,14 @@ export const NodeView = memo(function NodeView({
       // Boundary marker; only carries the turn's start time.
       return null
     case 'turn-end':
-      return <TurnChrome node={node} cwd={cwd} onLoopContinue={onLoopContinue} />
+      return (
+        <TurnChrome
+          node={node}
+          cwd={cwd}
+          {...(sessionId ? { sessionId } : {})}
+          onLoopContinue={onLoopContinue}
+        />
+      )
     case 'tool':
       return <ToolRow node={node} />
     case 'compaction':

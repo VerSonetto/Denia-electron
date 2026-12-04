@@ -8,9 +8,29 @@ import '../core/json.dart';
 import '../models/ask.dart';
 import '../models/context_usage.dart';
 import '../models/goal.dart';
+import '../models/knowledge.dart';
 import '../models/session.dart';
 import '../models/slash.dart';
+import '../models/workspace.dart';
 import 'sse.dart';
+
+/// A running prompt-optimization request that can be aborted when the user
+/// edits the draft, sends, or leaves the session.
+class PromptOptimization {
+  PromptOptimization._({required this.result, required this._cancel});
+
+  final Future<String> result;
+  final void Function() _cancel;
+  bool _cancelled = false;
+
+  bool get cancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _cancel();
+  }
+}
 
 /// HTTP + SSE client for one base URL and one device token.
 ///
@@ -173,6 +193,7 @@ class DeniaApi {
     String prompt, {
     ModelChoice? selection,
     List<String> skills = const [],
+    List<String> knowledgeBaseIds = const [],
   }) async {
     await _json(
       'POST',
@@ -181,6 +202,7 @@ class DeniaApi {
         'prompt': prompt,
         if (selection != null) ...selection.toPromptJson(),
         if (skills.isNotEmpty) 'skills': skills,
+        if (knowledgeBaseIds.isNotEmpty) 'knowledgeBaseIds': knowledgeBaseIds,
       },
     );
   }
@@ -315,11 +337,268 @@ class DeniaApi {
 
   // —— workspace / models ——
 
+  Future<ProjectListing> projectListing() async {
+    return ProjectListing.fromJson(await _json('GET', '/api/projects'));
+  }
+
   Future<List<ProjectRecord>> listProjects() async {
-    final body = await _json('GET', '/api/projects');
-    return asMapList(body['projects'])
-        .map(ProjectRecord.fromJson)
+    final listing = await projectListing();
+    return listing.projects;
+  }
+
+  /// Create a project. An empty [dirs] asks the host to make a managed folder
+  /// under its project root, which is the only option a remote client needs
+  /// when the user does not want to browse the desktop filesystem.
+  Future<ProjectRecord> createProject({
+    String? title,
+    List<String> dirs = const [],
+  }) async {
+    final body = await _json(
+      'POST',
+      '/api/projects',
+      body: {
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (dirs.isNotEmpty) 'dirs': dirs,
+      },
+    );
+    return ProjectRecord.fromJson(asMap(body['project']));
+  }
+
+  Future<DirectoryListing> listDirectories({String? path}) async {
+    final trimmed = path?.trim() ?? '';
+    final query = trimmed.isEmpty
+        ? ''
+        : '?path=${Uri.encodeQueryComponent(trimmed)}';
+    return DirectoryListing.fromJson(await _json('GET', '/api/fs/dirs$query'));
+  }
+
+  Future<String> createDirectory({
+    required String parent,
+    required String name,
+  }) async {
+    final body = await _json(
+      'POST',
+      '/api/fs/mkdir',
+      body: {'path': parent, 'name': name.trim()},
+    );
+    return asString(body['path']);
+  }
+
+  // —— knowledge ——
+
+  Future<List<KnowledgeBase>> listKnowledgeBases() async {
+    final body = await _json('GET', '/api/knowledge');
+    return asMapList(body['bases'])
+        .map(KnowledgeBase.fromJson)
         .toList(growable: false);
+  }
+
+  Future<KnowledgeBase> createKnowledgeBase(String name) async {
+    final body = await _json(
+      'POST',
+      '/api/knowledge',
+      body: {'name': name.trim()},
+    );
+    return KnowledgeBase.fromJson(asMap(body['base']));
+  }
+
+  Future<KnowledgeBase> renameKnowledgeBase(String baseId, String name) async {
+    final body = await _json(
+      'PATCH',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}',
+      body: {'name': name.trim()},
+    );
+    return KnowledgeBase.fromJson(asMap(body['base']));
+  }
+
+  Future<void> deleteKnowledgeBase(String baseId) async {
+    await _json('DELETE', '/api/knowledge/${Uri.encodeComponent(baseId)}');
+  }
+
+  Future<List<KnowledgeSource>> importKnowledgeMarkdown(
+    String baseId,
+    List<KnowledgeMarkdownFile> files,
+  ) async {
+    final body = await _json(
+      'POST',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}/markdown',
+      body: {'files': files.map((file) => file.toJson()).toList()},
+      timeout: const Duration(seconds: 120),
+    );
+    return asMapList(body['sources'])
+        .map(KnowledgeSource.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<KnowledgeSource> importKnowledgeWeb(
+    String baseId,
+    String url, {
+    KnowledgeScope scope = KnowledgeScope.auto,
+  }) async {
+    final body = await _json(
+      'POST',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}/web',
+      body: {'url': url.trim(), 'scope': scope.wire},
+    );
+    return KnowledgeSource.fromJson(asMap(body['source']));
+  }
+
+  Future<KnowledgeSource> retryKnowledgeSource(
+    String baseId,
+    String sourceId,
+  ) async {
+    final body = await _json(
+      'POST',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}/sources/${Uri.encodeComponent(sourceId)}/retry',
+    );
+    return KnowledgeSource.fromJson(asMap(body['source']));
+  }
+
+  Future<void> cancelKnowledgeSource(String baseId, String sourceId) async {
+    await _json(
+      'POST',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}/sources/${Uri.encodeComponent(sourceId)}/cancel',
+    );
+  }
+
+  Future<void> deleteKnowledgeSource(String baseId, String sourceId) async {
+    await _json(
+      'DELETE',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}/sources/${Uri.encodeComponent(sourceId)}',
+    );
+  }
+
+  Future<List<KnowledgeDocumentSummary>> listKnowledgeDocuments(
+    String baseId, {
+    String? sourceId,
+  }) async {
+    final query = sourceId == null || sourceId.isEmpty
+        ? ''
+        : '?sourceId=${Uri.encodeQueryComponent(sourceId)}';
+    final body = await _json(
+      'GET',
+      '/api/knowledge/${Uri.encodeComponent(baseId)}/documents$query',
+    );
+    return asMapList(body['documents'])
+        .map(KnowledgeDocumentSummary.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<KnowledgeDocumentPreview> getKnowledgeDocument(
+    String baseId,
+    String documentId,
+  ) async {
+    return KnowledgeDocumentPreview.fromJson(
+      await _json(
+        'GET',
+        '/api/knowledge/${Uri.encodeComponent(baseId)}/documents/${Uri.encodeComponent(documentId)}?preview=1',
+      ),
+    );
+  }
+
+  Future<KnowledgeReadPage> readKnowledgeSection(
+    String baseId,
+    String documentId, {
+    String? sectionId,
+    int cursor = 0,
+    int limit = 12000,
+  }) async {
+    final params = <String>['cursor=$cursor', 'limit=$limit'];
+    if (sectionId != null && sectionId.isNotEmpty) {
+      params.add('sectionId=${Uri.encodeQueryComponent(sectionId)}');
+    }
+    return KnowledgeReadPage.fromJson(
+      await _json(
+        'GET',
+        '/api/knowledge/${Uri.encodeComponent(baseId)}/documents/${Uri.encodeComponent(documentId)}/read?${params.join('&')}',
+      ),
+    );
+  }
+
+  // —— prompt optimization ——
+
+  /// Rewrite [prompt] with the host's current model and recent session text.
+  ///
+  /// The returned handle can abort the HTTP request, which also aborts the
+  /// upstream generation; this is what makes "撤销优化" cheap when the user
+  /// edits while a slow model is still thinking.
+  PromptOptimization optimizePrompt({
+    required String prompt,
+    String? sessionId,
+    ModelChoice? selection,
+    Duration timeout = const Duration(seconds: 120),
+  }) {
+    final completer = Completer<String>();
+    HttpClientRequest? request;
+    var cancelled = false;
+
+    void finishError(Object error) {
+      if (!completer.isCompleted) completer.completeError(error);
+    }
+
+    void cancel() {
+      cancelled = true;
+      try {
+        request?.abort();
+      } catch (_) {
+        /* the connection may already have closed */
+      }
+      finishError(TransportException('已取消优化'));
+    }
+
+    Future<void>(() async {
+      try {
+        final req = await _client
+            .openUrl('POST', _uri('/api/llm/prompt-optimize'))
+            .timeout(_connectTimeout);
+        request = req;
+        if (cancelled) {
+          req.abort();
+          return;
+        }
+        _applyHeaders(req);
+        req.headers.contentType = ContentType.json;
+        req.write(
+          jsonEncode({
+            'prompt': prompt,
+            if (sessionId != null && sessionId.isNotEmpty)
+              'sessionId': sessionId,
+            if (selection != null) ...selection.toPromptJson(),
+          }),
+        );
+        final response = await req.close().timeout(timeout);
+        final text = await utf8.decodeStream(response).timeout(timeout);
+        if (cancelled) return;
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw _errorFrom(response, text);
+        }
+        final body = asMap(jsonDecode(text));
+        final optimized = asString(body['prompt']);
+        if (optimized.trim().isEmpty) {
+          throw ApiException(502, 'optimize/empty-result', '优化结果为空，请重试');
+        }
+        if (!completer.isCompleted) completer.complete(optimized);
+      } on ApiException catch (error) {
+        if (!cancelled) finishError(error);
+      } on TimeoutException {
+        if (!cancelled) finishError(TransportException('优化超时，请重试'));
+      } on SocketException catch (error) {
+        if (!cancelled) {
+          finishError(TransportException(_socketMessage(error), error));
+        }
+      } on HandshakeException catch (error) {
+        if (!cancelled) {
+          finishError(TransportException('TLS 握手失败：${error.message}', error));
+        }
+      } on HttpException catch (error) {
+        if (!cancelled) finishError(TransportException('优化连接中断', error));
+      } on FormatException {
+        if (!cancelled) finishError(TransportException('服务器返回了无法解析的优化结果'));
+      } catch (error) {
+        if (!cancelled) finishError(TransportException('优化失败：$error'));
+      }
+    });
+    return PromptOptimization._(result: completer.future, cancel: cancel);
   }
 
   /// Context occupancy for the composer ring.

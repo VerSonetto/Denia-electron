@@ -129,7 +129,7 @@ export function ComposerModelMenu({
   const model = group?.models.find((m) => m.id === selection.model)
   // 网关模型名常带厂商标注后缀(如 "qwen3.8-flash (ali)");
   // 输入框统一显示「模型名 (提供商 id)」,括号内固定是路由 id。
-  const chipLabel = `${(model?.name ?? selection.model).replace(/\s*\([^)]*\)\s*$/, '')} (${selection.provider})`
+  const chipName = (model?.name ?? selection.model).replace(/\s*\([^)]*\)\s*$/, '')
 
   const q = query.trim().toLowerCase()
   const searching = q.length > 0
@@ -348,7 +348,10 @@ export function ComposerModelMenu({
         title={t('sessionModelHint')}
         onClick={toggle}
       >
-        <span className="model-chip-label">{chipLabel}</span>
+        <span className="model-chip-label">
+          {chipName}
+          <span className="model-chip-provider">({selection.provider})</span>
+        </span>
         <IconChevronDown size={10} />
       </button>
       {open && (

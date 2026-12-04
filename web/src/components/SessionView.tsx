@@ -509,6 +509,7 @@ export function SessionView({
       <Transcript
         nodes={nodes}
         cwd={cwd}
+        sessionId={id}
         pendingMessages={pendingMessages}
         compactingAt={compacting}
         onRewind={onRewind}

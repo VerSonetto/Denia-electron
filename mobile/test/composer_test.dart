@@ -11,6 +11,11 @@ Widget _composer({
   required VoidCallback onStop,
   VoidCallback? onAddTap,
   VoidCallback? onModelTap,
+  bool canOptimize = false,
+  bool optimizing = false,
+  bool optimized = false,
+  VoidCallback? onOptimize,
+  VoidCallback? onUndoOptimize,
 }) {
   return MaterialApp(
     theme: DeniaTheme.dark(),
@@ -27,6 +32,12 @@ Widget _composer({
         onStop: () async => onStop(),
         onAddTap: onAddTap ?? () {},
         onModelTap: onModelTap ?? () {},
+        canOptimize: canOptimize,
+        optimizing: optimizing,
+        optimized: optimized,
+        onOptimize: onOptimize,
+        onCancelOptimize: onOptimize,
+        onUndoOptimize: onUndoOptimize,
       ),
     ),
   );
@@ -131,6 +142,64 @@ void main() {
     controller.text = ' \n ';
     await tester.pump();
     expect(tester.widget<FilledButton>(button).onPressed, isNull);
+  });
+
+  testWidgets('the optimize key starts, cancels and undoes a rewrite', (
+    tester,
+  ) async {
+    final controller = TextEditingController(text: '把结果整理一下');
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    var optimizes = 0;
+    var undos = 0;
+
+    await tester.pumpWidget(
+      _composer(
+        controller: controller,
+        focus: focus,
+        running: false,
+        onSend: () {},
+        onStop: () {},
+        canOptimize: true,
+        onOptimize: () => optimizes += 1,
+        onUndoOptimize: () => undos += 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.auto_awesome_outlined), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.auto_awesome_outlined));
+    expect(optimizes, 1);
+
+    await tester.pumpWidget(
+      _composer(
+        controller: controller,
+        focus: focus,
+        running: false,
+        onSend: () {},
+        onStop: () {},
+        optimizing: true,
+        onOptimize: () => optimizes += 1,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('optimize-busy')), findsOneWidget);
+
+    await tester.pumpWidget(
+      _composer(
+        controller: controller,
+        focus: focus,
+        running: false,
+        onSend: () {},
+        onStop: () {},
+        optimized: true,
+        onUndoOptimize: () => undos += 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.undo_rounded), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.undo_rounded));
+    expect(undos, 1);
   });
 
   testWidgets('the model key becomes tappable with the composer', (

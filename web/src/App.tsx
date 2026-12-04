@@ -280,7 +280,9 @@ export default function App() {
         setTurnChanges(scopeKey(activeId), {
           turn: options.turn ?? 0,
           files: options.files,
+          ...(options.focusPath ? { focusPath: options.focusPath } : {}),
           at: Date.now(),
+          open: true,
         })
       }
       pane.openPanel('review')

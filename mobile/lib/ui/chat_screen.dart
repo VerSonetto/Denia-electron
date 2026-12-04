@@ -4,13 +4,16 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/errors.dart';
+import '../data/api_client.dart';
 import '../models/ask.dart';
+import '../models/knowledge.dart';
 import '../models/session.dart';
 import '../models/slash.dart';
 import '../models/transcript.dart';
 import '../state/app_controller.dart';
 import '../state/chat_controller.dart';
 import '../theme.dart';
+import 'knowledge_screen.dart';
 import 'stream_follow.dart';
 import 'widgets/approval_card.dart';
 import 'widgets/ask_entry.dart';
@@ -21,6 +24,8 @@ import 'widgets/composer.dart';
 import 'widgets/context_ring.dart';
 import 'widgets/denia_logo.dart';
 import 'widgets/goal_sheet.dart';
+import 'widgets/knowledge_chips.dart';
+import 'widgets/knowledge_picker_sheet.dart';
 import 'widgets/model_picker.dart';
 import 'widgets/plan_review_sheet.dart';
 import 'widgets/slash_menu.dart';
@@ -63,6 +68,23 @@ class _ChatScreenState extends State<ChatScreen>
   bool _atBottom = true;
   AppPhase? _lastPhase;
   ModelCatalog? _lastCatalog;
+  int _lastKnowledgeRevision = 0;
+  final GlobalKey _dockKey = GlobalKey();
+  double _dockHeight = 0;
+  Timer? _dockMeasureTimer;
+
+  List<KnowledgeBase> _knowledgeBases = const [];
+  Set<String> _knowledgeBaseIds = <String>{};
+  bool _knowledgeLoading = false;
+  String? _knowledgeError;
+
+  bool _optimizing = false;
+  bool _applyingDraft = false;
+  String? _optimizeDraft;
+  String? _optimizedOriginal;
+  String? _optimizedText;
+  PromptOptimization? _optimizeRequest;
+  int _optimizeGeneration = 0;
 
   @override
   void initState() {
@@ -70,6 +92,7 @@ class _ChatScreenState extends State<ChatScreen>
     WidgetsBinding.instance.addObserver(this);
     _lastPhase = widget.app.phase;
     _lastCatalog = widget.app.catalog;
+    _lastKnowledgeRevision = widget.app.knowledgeRevision;
     widget.app.addListener(_onAppChanged);
     _chat = ChatController(
       sessionId: widget.summary.id,
@@ -85,6 +108,7 @@ class _ChatScreenState extends State<ChatScreen>
     }
     _chat.addListener(_onChatChanged);
     _input.addListener(_onSlashChanged);
+    _input.addListener(_onDraftChanged);
     _focus.addListener(_onSlashChanged);
     _graceTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) setState(() => _graceElapsed = true);
@@ -96,10 +120,16 @@ class _ChatScreenState extends State<ChatScreen>
     WidgetsBinding.instance.removeObserver(this);
     widget.app.removeListener(_onAppChanged);
     _graceTimer?.cancel();
+    _dockMeasureTimer?.cancel();
     _chat.removeListener(_onChatChanged);
     _chat.dispose();
     _follower.dispose();
+    _optimizeGeneration += 1;
+    final optimize = _optimizeRequest;
+    _optimizeRequest = null;
+    optimize?.cancel();
     _input.removeListener(_onSlashChanged);
+    _input.removeListener(_onDraftChanged);
     _focus.removeListener(_onSlashChanged);
     _input.dispose();
     _focus.dispose();
@@ -120,6 +150,228 @@ class _ChatScreenState extends State<ChatScreen>
     final opening = token != null && _activeSlash == null;
     setState(() => _activeSlash = token);
     if (opening) unawaited(_chat.refreshSkills());
+  }
+
+  void _onDraftChanged() {
+    if (_applyingDraft) return;
+    final text = _input.text;
+    if (_optimizing && _optimizeDraft != null && text != _optimizeDraft) {
+      _cancelOptimize(quiet: true);
+    }
+    if (_optimizedText != null && text != _optimizedText) {
+      setState(() {
+        _optimizedText = null;
+        _optimizedOriginal = null;
+      });
+    }
+  }
+
+  bool get _canOptimize =>
+      widget.app.online &&
+      !_chat.running &&
+      !_chat.sending &&
+      !_optimizing &&
+      _input.text.trim().isNotEmpty &&
+      _chat.selection != null;
+
+  void _optimizeOrCancel() {
+    if (_optimizing) {
+      _cancelOptimize();
+      return;
+    }
+    if (_optimizedText != null) {
+      _undoOptimize();
+      return;
+    }
+    unawaited(_optimize());
+  }
+
+  Future<void> _optimize() async {
+    if (!_canOptimize) return;
+    final selection = _chat.selection;
+    if (selection == null) return;
+    final original = _input.text;
+    final generation = ++_optimizeGeneration;
+    setState(() {
+      _optimizing = true;
+      _optimizeDraft = original;
+      _optimizedText = null;
+      _optimizedOriginal = null;
+    });
+    final PromptOptimization request;
+    try {
+      request = widget.app.api.optimizePrompt(
+        prompt: original,
+        sessionId: _chat.sessionId,
+        selection: selection,
+      );
+    } catch (error) {
+      if (mounted && generation == _optimizeGeneration) {
+        setState(() {
+          _optimizing = false;
+          _optimizeDraft = null;
+        });
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(describeFailure(error))));
+      }
+      return;
+    }
+    _optimizeRequest = request;
+    try {
+      final optimized = await request.result;
+      if (!mounted ||
+          generation != _optimizeGeneration ||
+          !identical(_optimizeRequest, request)) {
+        return;
+      }
+      if (_input.text != original) return;
+      _applyingDraft = true;
+      _input.value = TextEditingValue(
+        text: optimized,
+        selection: TextSelection.collapsed(offset: optimized.length),
+      );
+      _applyingDraft = false;
+      setState(() {
+        _optimizedOriginal = original;
+        _optimizedText = optimized;
+        _optimizeDraft = null;
+        _optimizing = false;
+        _optimizeRequest = null;
+      });
+      _focus.requestFocus();
+    } catch (error) {
+      if (!mounted || generation != _optimizeGeneration) return;
+      if (!identical(_optimizeRequest, request)) return;
+      setState(() {
+        _optimizing = false;
+        _optimizeDraft = null;
+        _optimizeRequest = null;
+      });
+      final message = describeFailure(error);
+      if (!message.contains('已取消')) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      if (generation == _optimizeGeneration) {
+        _optimizeRequest = null;
+        _optimizeDraft = null;
+        if (mounted && _optimizing) {
+          setState(() => _optimizing = false);
+        }
+      }
+    }
+  }
+
+  void _cancelOptimize({bool quiet = false}) {
+    final request = _optimizeRequest;
+    _optimizeRequest = null;
+    _optimizeGeneration += 1;
+    request?.cancel();
+    if (mounted) {
+      setState(() {
+        _optimizing = false;
+        _optimizeDraft = null;
+      });
+      if (!quiet) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已取消优化')));
+      }
+    }
+  }
+
+  void _undoOptimize() {
+    final original = _optimizedOriginal;
+    if (original == null) return;
+    _applyingDraft = true;
+    _input.value = TextEditingValue(
+      text: original,
+      selection: TextSelection.collapsed(offset: original.length),
+    );
+    _applyingDraft = false;
+    setState(() {
+      _optimizedOriginal = null;
+      _optimizedText = null;
+    });
+    _focus.requestFocus();
+  }
+
+  Future<List<KnowledgeBase>> _reloadKnowledgeBases() async {
+    if (!widget.app.online) throw TransportException('尚未连接到桌面端');
+    final bases = await widget.app.api.listKnowledgeBases();
+    if (mounted) {
+      setState(() {
+        _knowledgeBases = bases;
+        _knowledgeBaseIds.removeWhere(
+          (id) => !bases.any((base) => base.id == id),
+        );
+        _knowledgeError = null;
+        _knowledgeLoading = false;
+      });
+    }
+    return bases;
+  }
+
+  Future<void> _ensureKnowledgeBases() async {
+    if (_knowledgeLoading) return;
+    if (!widget.app.online) {
+      if (mounted) {
+        setState(() => _knowledgeError = '连接断开，暂时无法读取知识库');
+      }
+      return;
+    }
+    setState(() {
+      _knowledgeLoading = true;
+      _knowledgeError = null;
+    });
+    try {
+      await _reloadKnowledgeBases();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _knowledgeError = describeFailure(error));
+    } finally {
+      if (mounted) setState(() => _knowledgeLoading = false);
+    }
+  }
+
+  Future<void> _openKnowledgePicker() async {
+    if (!widget.app.online) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('连接断开，暂时无法读取知识库')));
+      return;
+    }
+    await _ensureKnowledgeBases();
+    if (!mounted) return;
+    if (_knowledgeBases.isEmpty && _knowledgeError != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_knowledgeError!)));
+      return;
+    }
+    final result = await showKnowledgePicker(
+      context,
+      bases: _knowledgeBases,
+      selectedIds: _knowledgeBaseIds,
+      reload: _reloadKnowledgeBases,
+    );
+    if (result == null || !mounted) return;
+    if (result.manage) {
+      setState(() => _knowledgeBaseIds = result.selectedIds);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => KnowledgeScreen(app: widget.app),
+        ),
+      );
+      if (!mounted) return;
+      await _ensureKnowledgeBases();
+      if (!mounted) return;
+      if (_knowledgeBases.isNotEmpty) {
+        await _openKnowledgePicker();
+      }
+      return;
+    }
+    setState(() {
+      _knowledgeBaseIds = result.selectedIds;
+    });
   }
 
   List<SlashEntry> get _slashMatches {
@@ -338,12 +590,22 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted) return;
     final phase = widget.app.phase;
     final catalog = widget.app.catalog;
-    if (phase == _lastPhase && identical(catalog, _lastCatalog)) return;
+    final knowledgeRevision = widget.app.knowledgeRevision;
+    final knowledgeChanged = knowledgeRevision != _lastKnowledgeRevision;
+    if (!knowledgeChanged &&
+        phase == _lastPhase &&
+        identical(catalog, _lastCatalog)) {
+      return;
+    }
     _lastPhase = phase;
     _lastCatalog = catalog;
+    _lastKnowledgeRevision = knowledgeRevision;
     if (phase == AppPhase.authLost) {
       Navigator.of(context).popUntil((route) => route.isFirst);
       return;
+    }
+    if (knowledgeChanged && _knowledgeBaseIds.isNotEmpty) {
+      unawaited(_ensureKnowledgeBases());
     }
     setState(() {});
   }
@@ -369,6 +631,7 @@ class _ChatScreenState extends State<ChatScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_dockHeight == 0) _scheduleDockMeasure();
     return AnimatedBuilder(
       animation: _chat,
       builder: (context, _) {
@@ -432,76 +695,126 @@ class _ChatScreenState extends State<ChatScreen>
                             left: 0,
                             right: 0,
                             bottom: 0,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (goal != null && !slashOpen)
-                                  GoalEntry(
-                                    goal: goal,
-                                    busy: _chat.goalBusy,
-                                    onTap: _openGoal,
-                                    onToggle: _toggleGoalRun,
+                            child:
+                                NotificationListener<
+                                  SizeChangedLayoutNotification
+                                >(
+                                  onNotification: (_) {
+                                    _scheduleDockMeasure();
+                                    return false;
+                                  },
+                                  child: SizeChangedLayoutNotifier(
+                                    child: KeyedSubtree(
+                                      key: _dockKey,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (goal != null && !slashOpen)
+                                            GoalEntry(
+                                              goal: goal,
+                                              busy: _chat.goalBusy,
+                                              onTap: _openGoal,
+                                              onToggle: _toggleGoalRun,
+                                            ),
+                                          if (approval?.tool == 'exit_plan')
+                                            PlanReviewEntry(
+                                              approval: approval!,
+                                              onTap: () => _openPlan(approval),
+                                            )
+                                          else if (approval != null)
+                                            ApprovalCard(
+                                              approval: approval,
+                                              busy: _approvalBusy,
+                                              onDecide: _decideApproval,
+                                            ),
+                                          if (pendingAsks.isNotEmpty)
+                                            AskEntry(
+                                              request: pendingAsks.first,
+                                              pendingCount: pendingAsks.length,
+                                              onTap: () =>
+                                                  _openAsk(pendingAsks.first),
+                                            ),
+                                          AnimatedSize(
+                                            duration:
+                                                MediaQuery.disableAnimationsOf(
+                                                  context,
+                                                )
+                                                ? Duration.zero
+                                                : const Duration(
+                                                    milliseconds: 160,
+                                                  ),
+                                            curve: Curves.easeOutCubic,
+                                            alignment: Alignment.bottomCenter,
+                                            child: slashOpen
+                                                ? SlashCommandMenu(
+                                                    entries: slashMatches,
+                                                    query: _activeSlash!.query,
+                                                    maxHeight:
+                                                        (MediaQuery.sizeOf(
+                                                                  context,
+                                                                ).height -
+                                                                MediaQuery.viewInsetsOf(
+                                                                  context,
+                                                                ).bottom -
+                                                                210 -
+                                                                (_knowledgeBaseIds
+                                                                        .isEmpty
+                                                                    ? 0
+                                                                    : 50))
+                                                            .clamp(
+                                                              124.0,
+                                                              236.0,
+                                                            ),
+                                                    onSelect: (entry) =>
+                                                        unawaited(
+                                                          _pickSlash(entry),
+                                                        ),
+                                                  )
+                                                : const SizedBox(
+                                                    width: double.infinity,
+                                                  ),
+                                          ),
+                                          KnowledgeChips(
+                                            bases: _knowledgeBases,
+                                            selectedIds: _knowledgeBaseIds,
+                                            onTap: _openKnowledgePicker,
+                                            onRemove: (id) {
+                                              setState(
+                                                () => _knowledgeBaseIds = {
+                                                  ..._knowledgeBaseIds,
+                                                }..remove(id),
+                                              );
+                                            },
+                                          ),
+                                          Composer(
+                                            controller: _input,
+                                            focusNode: _focus,
+                                            running: _chat.running,
+                                            sending: _chat.sending,
+                                            cancelling: _chat.cancelling,
+                                            connected: connected,
+                                            modelLabel: _modelLabel(),
+                                            reasoningEffort: _chat
+                                                .selection
+                                                ?.reasoningEffort,
+                                            onSend: _send,
+                                            onStop: _stop,
+                                            onAddTap: _composerActions,
+                                            onModelTap: _pickModel,
+                                            contextUsage: _chat.contextUsage,
+                                            onContextTap: _openContext,
+                                            canOptimize: _canOptimize,
+                                            optimizing: _optimizing,
+                                            optimized: _optimizedText != null,
+                                            onOptimize: _optimizeOrCancel,
+                                            onCancelOptimize: _cancelOptimize,
+                                            onUndoOptimize: _undoOptimize,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
-                                if (approval?.tool == 'exit_plan')
-                                  PlanReviewEntry(
-                                    approval: approval!,
-                                    onTap: () => _openPlan(approval),
-                                  )
-                                else if (approval != null)
-                                  ApprovalCard(
-                                    approval: approval,
-                                    busy: _approvalBusy,
-                                    onDecide: _decideApproval,
-                                  ),
-                                if (pendingAsks.isNotEmpty)
-                                  AskEntry(
-                                    request: pendingAsks.first,
-                                    pendingCount: pendingAsks.length,
-                                    onTap: () => _openAsk(pendingAsks.first),
-                                  ),
-                                AnimatedSize(
-                                  duration:
-                                      MediaQuery.disableAnimationsOf(context)
-                                      ? Duration.zero
-                                      : const Duration(milliseconds: 160),
-                                  curve: Curves.easeOutCubic,
-                                  alignment: Alignment.bottomCenter,
-                                  child: slashOpen
-                                      ? SlashCommandMenu(
-                                          entries: slashMatches,
-                                          query: _activeSlash!.query,
-                                          maxHeight:
-                                              (MediaQuery.sizeOf(context)
-                                                          .height -
-                                                      MediaQuery.viewInsetsOf(
-                                                        context,
-                                                      ).bottom -
-                                                      210)
-                                                  .clamp(124.0, 236.0),
-                                          onSelect: (entry) =>
-                                              unawaited(_pickSlash(entry)),
-                                        )
-                                      : const SizedBox(width: double.infinity),
                                 ),
-                                Composer(
-                                  controller: _input,
-                                  focusNode: _focus,
-                                  running: _chat.running,
-                                  sending: _chat.sending,
-                                  cancelling: _chat.cancelling,
-                                  connected: connected,
-                                  modelLabel: _modelLabel(),
-                                  reasoningEffort:
-                                      _chat.selection?.reasoningEffort,
-                                  onSend: _send,
-                                  onStop: _stop,
-                                  onAddTap: _composerActions,
-                                  onModelTap: _pickModel,
-                                  contextUsage: _chat.contextUsage,
-                                  onContextTap: _openContext,
-                                ),
-                              ],
-                            ),
                           ),
                         ],
                       ),
@@ -533,23 +846,27 @@ class _ChatScreenState extends State<ChatScreen>
 
   double _composerDockInset(BuildContext context) {
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
-    final approval = _chat.pendingApproval;
-    final slashOpen = _activeSlash != null;
-    final matches = slashOpen ? _slashMatches.length : 0;
-    final slashHeight = !slashOpen
-        ? 0.0
-        : matches == 0
-        ? 60.0
-        : (26.0 + 54.0 * matches).clamp(80.0, 242.0);
-    return (approval == null
-            ? 146.0
-            : approval.tool == 'exit_plan'
-            ? 146.0 + PlanReviewEntry.dockExtentOf(context)
-            : 372.0) +
-        slashHeight +
-        (_chat.goal != null && !slashOpen ? GoalEntry.dockExtent : 0.0) +
-        (_chat.pendingAsks.isEmpty ? 0.0 : AskEntry.dockExtentOf(context)) +
-        safeBottom;
+    return (_dockHeight > 0 ? _dockHeight : 146.0 + safeBottom) + 10;
+  }
+
+  void _scheduleDockMeasure() {
+    _dockMeasureTimer?.cancel();
+    _dockMeasureTimer = Timer(const Duration(milliseconds: 70), _measureDock);
+  }
+
+  void _measureDock() {
+    if (!mounted) return;
+    final render = _dockKey.currentContext?.findRenderObject();
+    if (render is! RenderBox || !render.hasSize) return;
+    final next = render.size.height;
+    if ((next - _dockHeight).abs() < 0.5) return;
+    setState(() => _dockHeight = next);
+    if (_atBottom) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      });
+    }
   }
 
   Widget _buildTranscript(BuildContext context) {
@@ -573,7 +890,10 @@ class _ChatScreenState extends State<ChatScreen>
       if (_chat.error != null) {
         return _CenteredError(message: _chat.error!, onRetry: _chat.retry);
       }
-      return ChatEmptyState(onSuggestion: _fillSuggestion);
+      return ChatEmptyState(
+        onSuggestion: _fillSuggestion,
+        bottomInset: _composerDockInset(context) + 16,
+      );
     }
     final rows = _displayRows(items);
     final turnIndices = <int>[];
@@ -844,11 +1164,19 @@ class _ChatScreenState extends State<ChatScreen>
     if (_chat.sending) return;
     final text = _input.text.trim();
     if (text.isEmpty) return;
+    if (_optimizing) _cancelOptimize(quiet: true);
     HapticFeedback.lightImpact();
+    setState(() {
+      _optimizedOriginal = null;
+      _optimizedText = null;
+    });
     _input.clear();
     _atBottom = true;
     _follower.snapToBottom();
-    final error = await _chat.send(text);
+    final error = await _chat.send(
+      text,
+      knowledgeBaseIds: _knowledgeBaseIds.toList(growable: false),
+    );
     if (!mounted) return;
     if (error != null) {
       if (_input.text.trim().isEmpty) _input.text = text;
@@ -980,6 +1308,8 @@ class _ChatScreenState extends State<ChatScreen>
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (sheet) {
         return SafeArea(
           child: Padding(
@@ -992,9 +1322,10 @@ class _ChatScreenState extends State<ChatScreen>
                   title: '会话设置',
                   onClose: () => Navigator.pop(sheet),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     children: [
                       _OptionCard(
                         icon: Icons.tune_rounded,
@@ -1017,6 +1348,15 @@ class _ChatScreenState extends State<ChatScreen>
                         title: '会话目标',
                         subtitle: _chat.goal?.statusLabel ?? '查看或设置目标',
                         onTap: () => Navigator.pop(sheet, 'goal'),
+                      ),
+                      const SizedBox(height: 8),
+                      _OptionCard(
+                        icon: Icons.menu_book_outlined,
+                        title: '知识库',
+                        subtitle: _knowledgeBaseIds.isEmpty
+                            ? '选择本轮参考资料'
+                            : '已选用 ${_knowledgeBaseIds.length} 个知识库',
+                        onTap: () => Navigator.pop(sheet, 'knowledge'),
                       ),
                       if (_chat.contextUsage != null) ...[
                         const SizedBox(height: 8),
@@ -1042,6 +1382,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (action == 'permission') await _pickPermission();
     if (action == 'context') await _openContext();
     if (action == 'goal') await _openGoal();
+    if (action == 'knowledge') await _openKnowledgePicker();
   }
 
   Future<void> _openContext() async {
@@ -1073,6 +1414,13 @@ class _ChatScreenState extends State<ChatScreen>
   Future<void> _pickModel() async {
     final picked = await _showModelPicker(context);
     if (picked == null || !mounted) return;
+    if (_optimizing) _cancelOptimize(quiet: true);
+    if (_optimizedText != null) {
+      setState(() {
+        _optimizedText = null;
+        _optimizedOriginal = null;
+      });
+    }
     _chat.selectModel(picked);
   }
 

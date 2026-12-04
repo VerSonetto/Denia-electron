@@ -63,6 +63,12 @@ if (!g.__turnStore) g.__turnStore = { byScope: new Map(), listeners: new Set() }
 const store = g.__turnStore
 function emit() { for (const l of store.listeners) l() }
 export function setTurnChanges(scope, snap) { store.byScope.set(scope, snap); emit() }
+export function acknowledgeTurnChanges(scope) {
+  const current = store.byScope.get(scope)
+  if (!current?.open) return
+  store.byScope.set(scope, { ...current, open: false })
+  emit()
+}
 export function peekTurnChanges(scope) { return store.byScope.get(scope) ?? null }
 export function useTurnChanges(scope) {
   return useSyncExternalStore(
@@ -242,6 +248,41 @@ const turnFiles = [
   })
   const turnRows = [...rootEl.querySelectorAll('.review-row-path')].map((el) => el.textContent)
   check('仓库里也能切到本轮来源', turnRows, ['src/a.ts', 'src/b.ts'])
+}
+
+/* ---- 场景 4:从文件行进入 → 自动切本轮并展开目标文件 ---- */
+{
+  await act(async () => {
+    store.__seed('s4', {
+      turn: 6,
+      files: turnFiles,
+      focusPath: 'src/b.ts',
+      at: Date.now(),
+      open: true,
+    })
+    root.render(H(mod.default, { projectPath: 'D:/work', sessionId: 's4' }))
+    await settle()
+  })
+  const active = [...rootEl.querySelectorAll('.review-source')]
+    .find((el) => el.getAttribute('aria-selected') === 'true')
+  check('带文件定位时自动落在本轮', active?.textContent, '本轮')
+  check('面板标明具体轮次', rootEl.querySelector('.pane-panel-subtitle')?.textContent, '第 6 轮变更')
+  const target = rootEl.querySelector('[data-turn-path="src/b.ts"] .review-row-head')
+  check('目标文件自动展开', target?.getAttribute('aria-expanded'), 'true')
+}
+
+/* ---- 场景 5:只点卡片头部 → 切本轮,不需要文件定位 ---- */
+{
+  await act(async () => {
+    store.__seed('s5', { turn: 7, files: turnFiles, at: Date.now(), open: true })
+    root.render(H(mod.default, { projectPath: 'D:/work', sessionId: 's5' }))
+    await settle()
+  })
+  const active = [...rootEl.querySelectorAll('.review-source')]
+    .find((el) => el.getAttribute('aria-selected') === 'true')
+  check('头部进入也自动落在本轮', active?.textContent, '本轮')
+  check('头部进入标明轮次', rootEl.querySelector('.pane-panel-subtitle')?.textContent, '第 7 轮变更')
+  check('头部进入不误展开文件', rootEl.querySelectorAll('.review-row-head[aria-expanded="true"]').length, 0)
 }
 
 console.log('')

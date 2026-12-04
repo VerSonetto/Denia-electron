@@ -174,15 +174,17 @@
 
 .mention-menu {
   position: absolute;
-  left: 16px;
-  right: 16px;
+  /* 候选菜单贴输入卡的左轴起,宽度封顶 440px:过去左右各 16px 拉满整张卡片
+     (最宽 900px+),三五行短候选摊成一块大板,视线要横穿整条空行才找到名字。 */
+  left: var(--composer-inset, 10px);
+  width: min(440px, calc(100% - var(--composer-inset, 10px) * 2));
   bottom: calc(100% + 8px);
   z-index: 51;
   max-height: 264px;
   overflow-y: auto;
   background: var(--bg-layer-2);
   border: 1px solid var(--border-l2);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   box-shadow: var(--shadow-float);
   padding: 6px;
   display: flex;
@@ -473,7 +475,7 @@
 #file-mention-results .mention-menu-item {
   padding: 9px 10px;
   gap: 11px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
 }
 
 #file-mention-results .mention-menu-item:focus-visible {
@@ -583,10 +585,10 @@
 .model-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   max-width: min(320px, 70vw);
-  height: 28px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -626,6 +628,14 @@
   min-width: 0;
 }
 
+/* 供应商名退到 caption:模型名是这一行的主信息,括号里的路由 id 只是来源
+   标注,同色时会把名字挤得读不顺。 */
+.model-chip-provider {
+  margin-left: 5px;
+  color: var(--label-tertiary);
+  font-weight: 400;
+}
+
 /* ---- 思考强度控件:chip + 滑块浮层(模型选择器右侧独立控件) ----
  *
  * chip 本体只留一枚强度竖线(.effort-meter),颜色即绝对等级;档位名退到
@@ -645,8 +655,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 26px;
-  height: 28px;
+  min-width: 32px;
+  height: 32px;
   padding: 0 6px;
   border: none;
   border-radius: 999px;
@@ -669,8 +679,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 26px;
-  height: 28px;
+  min-width: 32px;
+  height: 32px;
   padding: 0 6px;
   cursor: default;
   user-select: none;
@@ -679,7 +689,7 @@
 /* 强度竖线:3px 宽、13px 高、圆角 2px ——「略粗但不算粗」。
    颜色按**绝对等级**映射(不是模型内相对索引),同一档位跨模型同色:
    0 灰(关闭)、1 蓝、2 青、3 琥珀、4 橙、5 紫→品红渐变(呼应浮层 max 档)。
-   色值在深浅两套主题下都保持可辨识;max 档刻意不带动画。 */
+   色值定义在 foundation.css(--effort-rank-*),浮层滑块共用同一组。 */
 .effort-meter {
   display: inline-block;
   width: 3px;
@@ -689,11 +699,11 @@
   transition: filter 0.12s var(--ease);
 }
 
-.effort-meter[data-rank='0'] { background: var(--label-tertiary); }
-.effort-meter[data-rank='1'] { background: #4d9dfd; }
-.effort-meter[data-rank='2'] { background: #2fb8a6; }
-.effort-meter[data-rank='3'] { background: #e0a527; }
-.effort-meter[data-rank='4'] { background: #eb7f36; }
+.effort-meter[data-rank='0'] { background: var(--effort-rank-0); }
+.effort-meter[data-rank='1'] { background: var(--effort-rank-1); }
+.effort-meter[data-rank='2'] { background: var(--effort-rank-2); }
+.effort-meter[data-rank='3'] { background: var(--effort-rank-3); }
+.effort-meter[data-rank='4'] { background: var(--effort-rank-4); }
 .effort-meter[data-rank='5'] { background: linear-gradient(180deg, #8b5cf6, #d946ef); }
 
 /* 悬停/展开只把竖线提亮一档,克制到刚好提示「可点」。 */

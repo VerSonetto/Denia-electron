@@ -37,7 +37,7 @@ import {
 import { IconBranch, IconChevronDown, IconFile, IconRefresh, IconSparkles, IconSpinner, IconTool } from './icons'
 import { DiffCard, DiffStat } from './DiffCard'
 import { PanelEmpty, PanelHead, PanelSearch, PanelToolbar } from './PanelChrome'
-import { useTurnChanges } from '../turnChangesStore'
+import { acknowledgeTurnChanges, useTurnChanges } from '../turnChangesStore'
 import { scopeKey } from '../sidePane'
 import type { TurnProducedFile } from '../fold'
 import './ReviewPanel.css'
@@ -129,6 +129,8 @@ export function ReviewPanel({ projectPath, projectDirs, sessionId, selection }: 
   const [turnOpen, setTurnOpen] = useState<Record<string, boolean>>({})
   /** 本轮改动的内存快照:由变更卡片点击时写入(见 turnChangesStore)。 */
   const turnChanges = useTurnChanges(scopeKey(sessionId))
+  /** 面板根节点:本轮定位按 data-turn-path 找行,不依赖全局 DOM。 */
+  const rootRef = useRef<HTMLDivElement | null>(null)
   /** 请求代号:防止慢响应覆盖新状态(切来源/刷新时的竞态)。 */
   const revisionRef = useRef(0)
   /** 提交信息草稿:跨刷新保留(用户可能写了半天才提交)。 */
@@ -225,6 +227,46 @@ export function ReviewPanel({ projectPath, projectDirs, sessionId, selection }: 
     setRows({})
     setSelectedDir('all')
   }, [sessionId, dirsKey])
+
+  // 从变更卡片进来:先切到本轮来源,再展开并滚动到目标。
+  // `open` 是一次性请求标记,避免切会话时把上一次的快照误当成新点击;
+  // 处理完立刻消费,后续重渲染/重挂载不会再次抢占来源。
+  const openTurn = turnChanges?.open === true
+  const focusAt = turnChanges?.at
+  const focusPath = turnChanges?.focusPath
+  useEffect(() => {
+    if (!openTurn) return
+    // 点头部只要求切到本轮;点具体文件才需要展开/滚动定位。
+    setSource('turn')
+    setSelectedDir('all')
+    setFilter('')
+    // 延后消费请求:如果同步清掉 open,React 的下一轮清理会取消下面的
+    // rAF,文件定位就永远不执行。先让滚动帧跑完。
+    const ackTimer = window.setTimeout(() => acknowledgeTurnChanges(scopeKey(sessionId)), 0)
+    if (focusPath === undefined) {
+      return () => window.clearTimeout(ackTimer)
+    }
+    setTurnOpen((current) => current[focusPath] === true ? current : { ...current, [focusPath]: true })
+    let frame = 0
+    let retry = 0
+    const scroll = () => {
+      const rows = rootRef.current?.querySelectorAll<HTMLElement>('[data-turn-path]') ?? []
+      const row = [...rows].find((el) => el.getAttribute('data-turn-path') === focusPath)
+      if (row !== undefined) {
+        row.scrollIntoView?.({ block: 'nearest', behavior: 'auto' })
+        return
+      }
+      if (retry < 3) {
+        retry += 1
+        frame = window.requestAnimationFrame(scroll)
+      }
+    }
+    frame = window.requestAnimationFrame(scroll)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(ackTimer)
+    }
+  }, [openTurn, focusAt, focusPath, sessionId])
 
   useEffect(() => {
     if (selectedDir !== 'all' && !dirOptions.some((entry) => entry.value === selectedDir)) {
@@ -480,7 +522,9 @@ export function ReviewPanel({ projectPath, projectDirs, sessionId, selection }: 
         : t('sidePaneReviewUnstaged')
 
   const subtitle = onTurn
-    ? t('reviewSourceTurn')
+    ? turnChanges !== null && turnChanges.turn > 0
+      ? t('reviewTurnLabel', { turn: turnChanges.turn })
+      : t('reviewSourceTurn')
     : loading && statuses.length === 0
       ? undefined
       : selectedDir === 'all'
@@ -488,7 +532,7 @@ export function ReviewPanel({ projectPath, projectDirs, sessionId, selection }: 
         : branchLine(selectedStatuses.find((entry) => entry.status)?.status ?? { isRepository: false, entries: [] })
 
   return (
-    <div className="review-panel pane-panel">
+    <div className="review-panel pane-panel" ref={rootRef}>
       <PanelHead
         icon={<IconTool size={16} />}
         title={t('sidePaneReview')}
@@ -577,6 +621,8 @@ export function ReviewPanel({ projectPath, projectDirs, sessionId, selection }: 
           ))}
         </div>
       )}
+
+      {onTurn && <p className="review-turn-coverage">{t('reviewTurnCoverage')}</p>}
 
       {!onTurn && isRepo && nonRepoCount > 0 && (
         <p className="review-empty-line">
@@ -846,6 +892,18 @@ function CommitArea({
   )
 }
 
+/** 净变更记录的文件类型短标签;旧会话没有 changeKind 时不猜。 */
+function turnKindLabel(kind: TurnProducedFile['changeKind']): string | null {
+  switch (kind) {
+    case 'added': return 'A'
+    case 'modified': return 'M'
+    case 'deleted': return 'D'
+    case 'binary': return 'B'
+    case 'tooLarge': return '!'
+    default: return null
+  }
+}
+
 /** 状态字符 → 短标签(`M` 修改 / `A` 新增 / `D` 删除 / `?` 未跟踪 / `R` 重命名)。 */
 function statusLabel(entry: GitEntry): string {
   if (entry.conflicted) return 'U'
@@ -1048,7 +1106,7 @@ function TurnChangesList({
       {files.map((file) => {
         const expanded = open[file.path] ?? false
         return (
-          <div className="review-row" key={file.path}>
+          <div className="review-row" key={file.path} data-turn-path={file.path}>
             <button
               type="button"
               className="review-row-head"
@@ -1058,6 +1116,11 @@ function TurnChangesList({
               <span className="review-row-icon" aria-hidden="true">
                 <IconFile size={14} />
               </span>
+              {turnKindLabel(file.changeKind) !== null && (
+                <span className={`review-row-kind kind-${file.changeKind}`} aria-hidden="true">
+                  {turnKindLabel(file.changeKind)}
+                </span>
+              )}
               <span className="review-row-path" title={file.path}>
                 {file.path}
               </span>
@@ -1072,7 +1135,13 @@ function TurnChangesList({
             {expanded && (
               <div className="review-diff">
                 {file.diffs.length === 0 ? (
-                  <div className="review-diff-hint">{t('reviewTurnNoDiff')}</div>
+                  <div className="review-diff-hint">
+                    {file.changeKind === 'binary'
+                      ? t('reviewTurnBinary')
+                      : file.changeKind === 'tooLarge'
+                        ? t('reviewTurnTooLarge')
+                        : t('reviewTurnNoDiff')}
+                  </div>
                 ) : (
                   file.diffs.map((diff, index) => (
                     <DiffCard key={index} diff={diff} hidePath />

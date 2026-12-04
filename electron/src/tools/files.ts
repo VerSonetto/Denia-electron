@@ -146,6 +146,7 @@ export const WriteFileTool = {
         '相对路径锚定项目主目录;沙箱开启时不能写项目目录之外的路径',
       )
     }
+    ctx.turnChanges?.beforeWrite(file)
     const backupError = backupBeforeWrite(file, ctx)
     if (backupError) return backupError
     try {
@@ -293,6 +294,7 @@ export const EditTool = {
         working = working.slice(0, match.start) + replacement + working.slice(match.end)
       }
     }
+    ctx.turnChanges?.beforeWrite(file)
     const backupError = backupBeforeWrite(file, ctx)
     if (backupError) return backupError
     try {

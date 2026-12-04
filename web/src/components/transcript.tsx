@@ -25,6 +25,7 @@ import { WorkIndicator } from './transcript/WorkIndicator'
 export function Transcript({
   nodes,
   cwd = null,
+  sessionId,
   pendingMessages = [],
   compactingAt,
   onRewind,
@@ -34,6 +35,8 @@ export function Transcript({
   nodes: TranscriptNode[]
   /** 会话头 cwd:收尾产物行里相对路径的锚点。 */
   cwd?: string | null
+  /** 会话 id:读取后端按轮次记录的净变更。 */
+  sessionId?: string
   /** 已发送未获确认的用户消息:渲染为尾部"发送中"行。 */
   pendingMessages?: UserMessagePreview[]
   /**
@@ -111,6 +114,7 @@ export function Transcript({
             key={key}
             node={row.node}
             cwd={cwd}
+            {...(sessionId ? { sessionId } : {})}
             onRewind={onRewind}
             onFork={onFork}
             onLoopContinue={onLoopContinue}

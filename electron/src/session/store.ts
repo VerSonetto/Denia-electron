@@ -431,6 +431,23 @@ export class SessionStore {
       return null
     }
   }
+
+  /** Auxiliary file names (compaction payloads, turn records, ...). */
+  listAuxiliary(id: string): string[] {
+    try {
+      return fs.readdirSync(this.sessionDir(id))
+    } catch {
+      return []
+    }
+  }
+
+  deleteAuxiliary(id: string, name: string): void {
+    try {
+      fs.rmSync(path.join(this.sessionDir(id), path.basename(name)), { force: true })
+    } catch {
+      // A locked auxiliary file is retried by the next sweep.
+    }
+  }
   private load(id: string): LiveSession | null {
     const existing = this.live.get(id)
     if (existing) {

@@ -348,7 +348,10 @@ class ChatController extends ChangeNotifier {
     }
   }
 
-  Future<String?> send(String text) async {
+  Future<String?> send(
+    String text, {
+    List<String> knowledgeBaseIds = const [],
+  }) async {
     var prompt = text.trim();
     if (prompt.isEmpty) return '消息不能为空';
     if (_sending) return null;
@@ -373,9 +376,7 @@ class ChatController extends ChangeNotifier {
             final mode = parts.isNotEmpty && modes.contains(parts.first)
                 ? parts.first
                 : null;
-            final instructions = (mode == null
-                    ? rest
-                    : parts.skip(1).join(' '))
+            final instructions = (mode == null ? rest : parts.skip(1).join(' '))
                 .trim();
             if (mode == 'snapcompact' && instructions.isNotEmpty) {
               return '/compact snapcompact 不接受关注文本';
@@ -418,6 +419,7 @@ class ChatController extends ChangeNotifier {
         prompt,
         selection: selection,
         skills: skills,
+        knowledgeBaseIds: knowledgeBaseIds,
       );
       if (folder.running) {
         try {

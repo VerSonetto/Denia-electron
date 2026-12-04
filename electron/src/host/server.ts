@@ -683,6 +683,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     if (await handleLlmApi({
       home,
       config: () => config,
+      store,
     }, req, res, pathname, method)) return
 
     if (await handleSettingsApi({

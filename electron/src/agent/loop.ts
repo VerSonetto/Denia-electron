@@ -38,6 +38,7 @@ import { streamFor } from '../llm/index.ts'
 import { resolveModelCapabilities, type ImageFamily } from '../llm/capabilities.ts'
 import { lastSelectionOf, type SessionStore } from '../session/store.ts'
 import { loadCompactionPayload } from '../session/compaction-payload.ts'
+import { TurnChangeRecorder } from '../session/turn-changes.ts'
 import type { ToolRegistry } from '../tools/index.ts'
 import type { ToolContext, FileHistoryBackend } from '../tools/types.ts'
 import { toolError } from '../tools/types.ts'
@@ -71,7 +72,7 @@ import { CacheWarmer } from './cache-warm.ts'
 import { compactSession } from './compact.ts'
 import {
   DEFAULT_MAX_TOKEN_CONTINUES,
-  DEFAULT_SILENT_NUDGE_MS,
+  DEFAULT_SILENT_NUDGE_AFTER_STEPS,
   DEFAULT_TODO_NUDGE_AFTER_STEPS,
   MAX_TOKENS_NUDGE,
   MAX_TOKENS_NUDGE_CHANNEL,
@@ -189,8 +190,8 @@ export interface SessionServices {
 export interface DriverSettings {
   maxSteps: number
   maxParallel: number
-  /** Gap without model text before the silent-turn nudge (0 nudges at the first boundary). */
-  silentNudgeMs: number
+  /** Consecutive tool steps without model text before the silent-turn nudge. */
+  silentNudgeAfterSteps: number
   /** Tool steps in one turn before the todo-list nudge. */
   todoNudgeAfterSteps: number
   /** Bounded resumes after a `max-tokens` finish. */
@@ -347,7 +348,7 @@ export class SessionDriver {
     this.settings = {
       maxSteps: settings?.maxSteps ?? MAX_STEPS,
       maxParallel: Math.max(1, settings?.maxParallel ?? MAX_PARALLEL),
-      silentNudgeMs: Math.max(0, settings?.silentNudgeMs ?? DEFAULT_SILENT_NUDGE_MS),
+      silentNudgeAfterSteps: Math.max(1, settings?.silentNudgeAfterSteps ?? DEFAULT_SILENT_NUDGE_AFTER_STEPS),
       todoNudgeAfterSteps: Math.max(1, settings?.todoNudgeAfterSteps ?? DEFAULT_TODO_NUDGE_AFTER_STEPS),
       maxTokenContinues: Math.max(0, settings?.maxTokenContinues ?? DEFAULT_MAX_TOKEN_CONTINUES),
       maxLlmRetries: Math.max(0, settings?.maxLlmRetries ?? DEFAULT_MAX_LLM_RETRIES),
@@ -675,6 +676,14 @@ export class SessionDriver {
     }
 
     const turn = lastTurn(session.events) + 1
+    // One recorder per turn. It captures the first pre-write bytes of every
+    // file touched by write_file/edit and writes a net diff when the turn closes.
+    const turnChanges = new TurnChangeRecorder(
+      this.store,
+      sessionId,
+      turn,
+      this.rootsOf(sessionId, session.header),
+    )
     const cacheSettings = loadConsoleCacheSettings(this.store.home)
     // A new turn replaces the prefix; a pending replay of the old one is stale.
     this.cacheWarmer.cancel(sessionId)
@@ -702,6 +711,13 @@ export class SessionDriver {
     const closeTurn = (reason: TurnEndReason) => {
       closeOpenStep()
       if (turnOpen) {
+        // Finish the record before turn-end is broadcast: a client that opens
+        // the card immediately must not race an unwritten summary.
+        try {
+          turnChanges.finish(reason.kind === 'completed')
+        } catch (error) {
+          console.warn('[denia] 本轮变更记录失败:', errorMessage(error))
+        }
         append({ type: 'turn-end', turn, reason })
         turnOpen = false
         closedReason = reason
@@ -792,9 +808,9 @@ export class SessionDriver {
     // threshold pass, so a preflight miss does not strand the turn.
     let overflowRecoveryAttempted = false
     // Nudge budgets: one silent/todo reminder per turn, a capped number of
-    // resumes after max-tokens. `lastVisibleTextAt` tracks user-visible text,
-    // not reasoning or tool traffic.
-    let lastVisibleTextAt = Date.now()
+    // resumes after max-tokens. Count completed tool batches without visible
+    // text, not elapsed time, reasoning or individual parallel calls.
+    let silentToolSteps = 0
     let silentNudged = false
     let todoNudged = false
     let maxTokenContinues = 0
@@ -962,6 +978,7 @@ export class SessionDriver {
         let finishKind: string | undefined
         let firstTokenTime: number | undefined
         let llmAttempt = 0
+        let stepHasVisibleText = false
         // The request model is fixed for this step; selection may be swapped by
         // a tool mid-batch, but the context budget belongs to the request that
         // produced the calls.
@@ -1012,7 +1029,10 @@ export class SessionDriver {
               if (chunk.type === 'block-end') blocks.push(chunk.block)
               else if (chunk.type === 'usage') usage = chunk.usage
               else if (chunk.type === 'finish') finishKind = chunk.reason.kind
-              else if (chunk.type === 'text-delta' && chunk.text !== '') lastVisibleTextAt = Date.now()
+              else if (chunk.type === 'text-delta' && chunk.text !== '') {
+                silentToolSteps = 0
+                stepHasVisibleText = true
+              }
             }
           } catch (error) {
             streamError = error
@@ -1139,6 +1159,7 @@ export class SessionDriver {
           memoryRoot: this.services?.memoryRoot?.(sessionId, session.header) ?? null,
           readState: this.readStateFor(sessionId),
           outputStore: this.outputStore,
+          turnChanges,
           ...(this.askBridge ? { ask: this.askBridge } : {}),
           ...(this.services?.jobs ? { jobs: this.services.jobs } : {}),
           ...(this.services?.fileHistory
@@ -1219,6 +1240,8 @@ export class SessionDriver {
         append({ type: 'step-end', turn, step })
         stepOpen = false
 
+        if (!stepHasVisibleText) silentToolSteps += 1
+
         // Loop guard: one fingerprint per fully settled batch, observed only
         // after step-end. A user approval or permission change in this batch is
         // a business boundary, not stagnation.
@@ -1274,7 +1297,7 @@ export class SessionDriver {
         // already gives the model something to answer; do not pile on.
         const latest = this.store.read(sessionId)?.events ?? []
         if (!hasNewInputSince(latest, requestContext?.seq ?? 0)) {
-          if (!silentNudged && Date.now() - lastVisibleTextAt >= this.settings.silentNudgeMs) {
+          if (!silentNudged && silentToolSteps >= this.settings.silentNudgeAfterSteps) {
             silentNudged = true
             append({
               type: 'user-message',

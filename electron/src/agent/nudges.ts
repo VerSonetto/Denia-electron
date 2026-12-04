@@ -1,15 +1,15 @@
 // Runtime nudges: short model-only reminders injected at a step boundary.
 //
-// Static rules belong in the system prompt; nudges are for timing. Each one is
-// budgeted to once per turn (max-token resume: a small capped count) and says
-// "ignore if not applicable" so it cannot become noise.
+// Static rules belong in the system prompt; nudges are for runtime cadence.
+// Each one is budgeted to once per turn (max-token resume: a small capped
+// count) and says "ignore if not applicable" so it cannot become noise.
 
 export const SILENT_NUDGE_CHANNEL = 'nudge-silent-turn'
 export const TODO_NUDGE_CHANNEL = 'nudge-todo-list'
 export const MAX_TOKENS_NUDGE_CHANNEL = 'nudge-max-tokens'
 
-/** Longest gap without model text before suggesting a progress update. */
-export const DEFAULT_SILENT_NUDGE_MS = 60_000
+/** Consecutive tool steps without model text before suggesting a progress update. */
+export const DEFAULT_SILENT_NUDGE_AFTER_STEPS = 6
 /** Tool steps within one turn before suggesting a todo list. */
 export const DEFAULT_TODO_NUDGE_AFTER_STEPS = 6
 /** Bounded resumes after a `max-tokens` finish; the step cap still applies. */
@@ -17,7 +17,7 @@ export const DEFAULT_MAX_TOKEN_CONTINUES = 2
 
 export const SILENT_NUDGE = [
   '<system-reminder>',
-  '距离你上次向用户同步进展已经超过 60 秒。如果还在工作，先用一句话说明当前进展、关键发现或阻塞；如果确实无话可说，忽略此提醒继续工作。',
+  '你已经连续执行了多步工具操作，期间没有向用户同步进展。如果还在工作，先用一句话说明当前进展、关键发现或阻塞；如果确实无话可说，忽略此提醒继续工作。',
   '</system-reminder>',
 ].join('\n')
 

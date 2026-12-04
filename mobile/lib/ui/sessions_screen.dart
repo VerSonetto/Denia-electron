@@ -8,9 +8,13 @@ import '../models/session.dart';
 import '../state/app_controller.dart';
 import '../theme.dart';
 import 'chat_screen.dart';
+import 'knowledge_screen.dart';
 import 'pairing_screen.dart';
 import 'widgets/denia_logo.dart';
 import 'widgets/input_surface.dart';
+import 'widgets/project_creator_sheet.dart';
+
+const _newWorkspaceToken = '__new_workspace__';
 
 class SessionsScreen extends StatefulWidget {
   const SessionsScreen({super.key, required this.app});
@@ -66,10 +70,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     return widget.app.catalog?.labelOf(selection) ?? selection.model;
   }
 
-  bool _matchesQuery(
-    SessionSummary session,
-    List<ProjectRecord> projects,
-  ) {
+  bool _matchesQuery(SessionSummary session, List<ProjectRecord> projects) {
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return true;
     final project = _projectFor(session, projects)?.title ?? session.cwdName;
@@ -284,12 +285,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                                 ),
                               ),
                             ),
-                          ..._buildFeed(
-                            context,
-                            filtered,
-                            projects,
-                            selected,
-                          ),
+                          ..._buildFeed(context, filtered, projects, selected),
                           const SliverToBoxAdapter(
                             child: SizedBox(height: 112),
                           ),
@@ -304,7 +300,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                     child: _BottomSessionDock(
                       creating: _creating,
                       projectTitle: targetProjectTitle,
-                      canPickProject: projects.length > 1,
+                      canPickProject: true,
                       onPickProject: _pickProjectAndCreate,
                       onCreate: () => _newSession(projectId: selected?.id),
                     ),
@@ -428,7 +424,21 @@ class _SessionsScreenState extends State<SessionsScreen> {
     if (_creating) return;
     final picked = await _askProject(context);
     if (picked == null || !mounted) return;
+    if (picked == _newWorkspaceToken) {
+      final project = await _createWorkspace();
+      if (project == null || !mounted) return;
+      await _createInProject(project.id);
+      return;
+    }
     await _createInProject(picked);
+  }
+
+  Future<ProjectRecord?> _createWorkspace() async {
+    final project = await showProjectCreator(context, widget.app);
+    if (project == null || !mounted) return null;
+    HapticFeedback.selectionClick();
+    setState(() => _projectFilter = project.id);
+    return project;
   }
 
   Future<String?> _askProject(BuildContext context) {
@@ -436,6 +446,8 @@ class _SessionsScreenState extends State<SessionsScreen> {
     return showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (sheet) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.only(bottom: 16),
@@ -445,7 +457,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
             children: [
               _SheetTitleBar(
                 title: '选择工作区',
-                subtitle: '新会话将在所选项目目录中启动',
+                subtitle: '新会话将在所选项目目录中启动，也可以新建工作区',
                 onClose: () => Navigator.pop(sheet),
               ),
               Flexible(
@@ -524,6 +536,14 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   },
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.pop(sheet, _newWorkspaceToken),
+                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                  label: const Text('新建工作区'),
+                ),
+              ),
             ],
           ),
         ),
@@ -535,8 +555,15 @@ class _SessionsScreenState extends State<SessionsScreen> {
     if (_creating) return;
     final projects = widget.app.projects;
     if (projectId == null && projects.length > 1) {
-      projectId = await _askProject(context);
-      if (projectId == null || !mounted) return;
+      final picked = await _askProject(context);
+      if (picked == null || !mounted) return;
+      if (picked == _newWorkspaceToken) {
+        final project = await _createWorkspace();
+        if (project == null) return;
+        projectId = project.id;
+      } else {
+        projectId = picked;
+      }
     } else {
       projectId ??= widget.app.defaultProject?.id;
     }
@@ -672,6 +699,13 @@ class _SessionsScreenState extends State<SessionsScreen> {
                     ),
                     const SizedBox(height: 8),
                     _SheetActionTile(
+                      icon: Icons.menu_book_outlined,
+                      title: '知识库',
+                      subtitle: '创建、导入并管理本地知识库',
+                      onTap: () => Navigator.pop(sheet, 'knowledge'),
+                    ),
+                    const SizedBox(height: 8),
+                    _SheetActionTile(
                       icon: Icons.info_outline_rounded,
                       title: '关于 Denia',
                       subtitle: 'v$kAppVersion · 端到端加密远程连接',
@@ -696,6 +730,14 @@ class _SessionsScreenState extends State<SessionsScreen> {
       }
     } else if (action == 'about') {
       if (context.mounted) await _showAbout(context);
+    } else if (action == 'knowledge') {
+      if (context.mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => KnowledgeScreen(app: widget.app),
+          ),
+        );
+      }
     } else if (action.startsWith('switch:')) {
       await widget.app.switchServer(action.substring('switch:'.length));
     } else if (action.startsWith('unpair:')) {
@@ -727,7 +769,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
             onPressed: () => Navigator.pop(dialog, true),
             style: FilledButton.styleFrom(
               backgroundColor: context.deniaDanger,
-              foregroundColor: context.isDark ? DeniaTheme.darkBg : Colors.white,
+              foregroundColor: context.isDark
+                  ? DeniaTheme.darkBg
+                  : Colors.white,
             ),
             child: const Text('确认解除'),
           ),
@@ -743,11 +787,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Row(
-          children: [
-            DeniaLogo(size: 26),
-            SizedBox(width: 10),
-            Text('Denia'),
-          ],
+          children: [DeniaLogo(size: 26), SizedBox(width: 10), Text('Denia')],
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -827,8 +867,11 @@ class _SessionsTopBar extends StatelessWidget {
                   onTap: onSettings,
                   customBorder: const StadiumBorder(),
                   child: Container(
-                    height: 34,
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    constraints: const BoxConstraints(minHeight: 34),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 4,
+                    ),
                     decoration: ShapeDecoration(
                       shape: StadiumBorder(
                         side: BorderSide(
@@ -928,8 +971,8 @@ class _CircleIconKey extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: SizedBox(
-        width: 36,
-        height: 36,
+        width: 42,
+        height: 42,
         child: Material(
           color: active ? context.deniaText : context.deniaHoverFill,
           shape: const CircleBorder(),
@@ -1022,11 +1065,7 @@ class _SessionsTitleRow extends StatelessWidget {
           ],
           Text(
             '$count',
-            style: monoStyle(
-              context,
-              size: 12.5,
-              color: context.deniaTertiary,
-            ),
+            style: monoStyle(context, size: 12.5, color: context.deniaTertiary),
           ),
         ],
       ),
@@ -1054,7 +1093,7 @@ class _ProjectIndexBar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: SizedBox(
-        height: 34,
+        height: MediaQuery.textScalerOf(context).scale(34).clamp(34.0, 48.0),
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1110,9 +1149,7 @@ class _ProjectTab extends StatelessWidget {
           decoration: ShapeDecoration(
             shape: StadiumBorder(
               side: BorderSide(
-                color: selected
-                    ? context.deniaText
-                    : context.deniaBorderSubtle,
+                color: selected ? context.deniaText : context.deniaBorderSubtle,
                 width: 0.8,
               ),
             ),
@@ -1382,83 +1419,86 @@ class _BottomSessionDock extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
         child: InputSurface(
-            radius: 999,
-            padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Material(
-                    color: Colors.transparent,
-                    shape: const StadiumBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: canPickProject && !creating ? onPickProject : null,
-                      customBorder: const StadiumBorder(),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        child: Row(
-                          children: [
+          radius: 999,
+          padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Material(
+                  color: Colors.transparent,
+                  shape: const StadiumBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: canPickProject && !creating ? onPickProject : null,
+                    customBorder: const StadiumBorder(),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.folder_outlined,
+                            size: 16,
+                            color: context.deniaMuted,
+                          ),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              projectTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          if (canPickProject) ...[
+                            const SizedBox(width: 3),
                             Icon(
-                              Icons.folder_outlined,
-                              size: 16,
-                              color: context.deniaMuted,
+                              Icons.unfold_more_rounded,
+                              size: 15,
+                              color: context.deniaTertiary,
                             ),
-                            const SizedBox(width: 7),
-                            Flexible(
-                              child: Text(
-                                projectTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            if (canPickProject) ...[
-                              const SizedBox(width: 3),
-                              Icon(
-                                Icons.unfold_more_rounded,
-                                size: 15,
-                                color: context.deniaTertiary,
-                              ),
-                            ],
                           ],
-                        ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  height: 40,
-                  child: FilledButton.icon(
-                    onPressed: creating ? null : onCreate,
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      minimumSize: const Size(0, 40),
-                      shape: const StadiumBorder(),
+              ),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: FilledButton.icon(
+                  onPressed: creating ? null : onCreate,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
                     ),
-                    icon: creating
-                        ? SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: context.scheme.onPrimary,
-                            ),
-                          )
-                        : const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('新会话'),
+                    minimumSize: const Size(0, 44),
+                    shape: const StadiumBorder(),
                   ),
+                  icon: creating
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: context.scheme.onPrimary,
+                          ),
+                        )
+                      : const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('新会话'),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
+      ),
     );
   }
 }
@@ -1730,10 +1770,7 @@ class _SheetActionTile extends StatelessWidget {
                               size: 11,
                               color: context.deniaTertiary,
                             )
-                          : TextStyle(
-                              fontSize: 12,
-                              color: context.deniaMuted,
-                            ),
+                          : TextStyle(fontSize: 12, color: context.deniaMuted),
                     ),
                   ],
                 ),
@@ -1807,10 +1844,7 @@ class _HomeEmpty extends StatelessWidget {
           ),
           const SizedBox(height: 20),
           if (hasQuery)
-            OutlinedButton(
-              onPressed: onClearQuery,
-              child: const Text('清除搜索'),
-            )
+            OutlinedButton(onPressed: onClearQuery, child: const Text('清除搜索'))
           else
             FilledButton.icon(
               onPressed: onCreate,

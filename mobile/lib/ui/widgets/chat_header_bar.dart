@@ -206,8 +206,8 @@ class _HeaderCircleKey extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: SizedBox(
-        width: 36,
-        height: 36,
+        width: 44,
+        height: 44,
         child: Material(
           color: context.deniaHoverFill,
           shape: const CircleBorder(),

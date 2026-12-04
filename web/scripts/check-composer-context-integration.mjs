@@ -63,7 +63,7 @@ globalThis[bridgeKey] = bridge
 const bridgePrelude = `const b = globalThis[${JSON.stringify(bridgeKey)}];`
 const unexpectedApi = ['answerApproval', 'answerAsk', 'cancelAsk', 'cancelSession', 'compactSession',
   'forkSession', 'getCheckpointDiff', 'getCheckpoints', 'getSession', 'goalAction', 'rewindSession',
-  'setSessionAgentPreset', 'setSessionPermission', 'chatCompletion']
+  'setSessionAgentPreset', 'setSessionPermission', 'chatCompletion', 'getTurnChanges']
 const stubs = new Map([
   ['serverEvents', 'export function subscribeServerEvents() { return () => {}; } export function subscribeServerStatus() { return () => {}; }'],
   ['composerMemory', `${bridgePrelude}

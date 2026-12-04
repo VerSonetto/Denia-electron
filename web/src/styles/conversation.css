@@ -16,6 +16,9 @@
      觉得不整齐。面板自带 1px 边框,取 padding = inset - 1px 才能真正落在
      同一条线上(var 的兜底值给脱离 .session-layout 渲染的场合)。 */
   --dock-inset: 10px;
+  /* 停靠区共用的圆角:队列 / 任务清单 / 目标条 / 输入卡同处一列,圆角必须
+     是同一套语言 —— 过去面板 12px、输入卡 22px,两者上下相邻时像两个家族。 */
+  --dock-radius: 16px;
 }
 
 .session-layout[data-phase='active'] {
@@ -2338,9 +2341,10 @@
 
 /* ---- 收尾轮次的变更卡片 ----
  *
- * 一张卡片回答三件事:改了几个(标题+±行数)、是哪些(文件列表)、改了什么
- * (行内 diff)。整卡是一块可点区域(去审查面板),文件行是另一块(去读
- * 这个文件)—— 两个意图各占各的点击区,不合成一个。
+ * 一张卡片回答两个问题:改了几个(标题+±行数)和是哪些(文件列表)。
+ * 具体改了什么交给审查面板;单文件也不在卡片里铺开代码。整卡头部是
+ * "这一轮改动的全景",文件行是"这份文件的差异" —— 两个入口同向,不
+ * 再让文件行默认打开全文。
  *
  * 尺寸语言沿用收尾行的 12px/18px 节奏:它是轮次的一个注脚,不是
  * 一段内容。
@@ -2359,7 +2363,7 @@
   overflow: hidden;
 }
 
-/* 头部:图标 + 标题/副标题 + 尾部按钮。高度与文件行成一套(36/38px),
+/* 头部:图标 + 标题/统计 + 尾部按钮。高度与文件行成一套,
    两者并排时头部不会显得比列表更重。 */
 .turn-diff-head {
   position: relative;
@@ -2367,11 +2371,11 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 7px 9px;
+  padding: 6px 9px;
 }
 
 /* 整行可点的透明覆盖层:悬停时给头部一层极淡的底,提示"这里能点"。
-   放在最底层,标题/副标题/按钮都还能各自收到事件。 */
+   放在最底层;标题/统计层必须穿透指针,否则它们会吃掉点击。 */
 .turn-diff-head-hit {
   position: absolute;
   inset: 0;
@@ -2400,6 +2404,7 @@
   border-radius: var(--r-xs);
   background: var(--bg-layer-2);
   color: var(--label-tertiary);
+  pointer-events: none;
 }
 
 .turn-diff-titles {
@@ -2410,6 +2415,7 @@
   min-width: 0;
   flex: 1;
   gap: 1px;
+  pointer-events: none;
 }
 
 .turn-diff-title {
@@ -2432,52 +2438,22 @@
   cursor: help;
 }
 
-/* 副标题双态:默认 ±行数(事实),悬停换成「查看变更」(意图)。
-   两态都占同一个盒子,靠 opacity 切换,避免悬停时整行高度跳动。 */
+/* 统计始终可见:悬停时把事实换成动作,会让用户刚要读数字时它消失。
+   动作入口交给右侧明确的「查看变更」按钮。 */
 .turn-diff-sub {
   position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
   height: 17px;
+  color: var(--label-tertiary);
   font-size: var(--text-meta);
   line-height: 17px;
 }
 
-.turn-diff-sub-default,
-.turn-diff-sub-hover {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  transition: opacity var(--ease);
-}
-
-.turn-diff-sub-default {
-  opacity: 1;
-  color: var(--label-tertiary);
-}
-
-.turn-diff-sub-hover {
-  opacity: 0;
-  color: var(--label-secondary);
-  pointer-events: none;
-}
-
-.turn-diff-head:hover .turn-diff-sub-default,
-.turn-diff-head:focus-within .turn-diff-sub-default {
-  opacity: 0;
-}
-
-.turn-diff-head:hover .turn-diff-sub-hover,
-.turn-diff-head:focus-within .turn-diff-sub-hover {
-  opacity: 1;
-}
-
 .turn-diff-view-btn {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   flex: none;
   padding: 2px 8px;
   border: 1px solid var(--border-l2);
@@ -2488,6 +2464,7 @@
   font-size: var(--text-meta);
   line-height: 18px;
   cursor: pointer;
+  pointer-events: auto;
   transition: color var(--ease), border-color var(--ease), background var(--ease);
 }
 
@@ -2542,6 +2519,30 @@
   color: var(--label-caption);
 }
 
+/* 净变更记录的类型标记;旧会话没有该字段时不显示,不猜“新建/修改”。 */
+.turn-diff-file-kind {
+  flex: none;
+  width: 12px;
+  color: var(--label-caption);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.turn-diff-file-kind.kind-added {
+  color: var(--success-fg);
+}
+
+.turn-diff-file-kind.kind-deleted {
+  color: var(--error-fg);
+}
+
+.turn-diff-file-kind.kind-binary,
+.turn-diff-file-kind.kind-tooLarge {
+  color: var(--warn-fg);
+}
+
 .turn-diff-file-path {
   display: flex;
   min-width: 0;
@@ -2568,13 +2569,15 @@
   font-weight: var(--weight-medium);
 }
 
-/* 「在文件管理器里定位」:默认隐形,悬停该行才出现 —— 它是备选动作,
-   不该和主行争视线。 */
-.turn-diff-file-folder {
+/* 次级入口:打开当前文件/所在目录。默认隐形,悬停或键盘聚焦该行才
+   出现 —— 主行负责看差异,它们不该和主操作争视线。 */
+.turn-diff-file-action {
   display: inline-flex;
   flex: none;
   align-items: center;
-  padding: 0 9px 0 4px;
+  justify-content: center;
+  width: 25px;
+  padding: 0;
   border: none;
   background: none;
   color: var(--label-caption);
@@ -2583,16 +2586,18 @@
   transition: opacity var(--ease), color var(--ease);
 }
 
-.turn-diff-file:hover .turn-diff-file-folder,
-.turn-diff-file-folder:focus-visible {
+.turn-diff-file:hover .turn-diff-file-action,
+.turn-diff-file:focus-within .turn-diff-file-action,
+.turn-diff-file-action:focus-visible {
   opacity: 1;
 }
 
-.turn-diff-file-folder:hover {
+.turn-diff-file-action:hover {
   color: var(--label-primary);
 }
 
 .turn-diff-file-main:focus-visible,
+.turn-diff-file-action:focus-visible,
 .turn-diff-toggle:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--border-l3);
@@ -2626,21 +2631,6 @@
 
 .turn-diff-toggle.open > svg {
   transform: rotate(180deg);
-}
-
-/* 单文件的行内 diff:直接摊开,不用悬停。 */
-.turn-diff-inline {
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--border-l1);
-}
-
-.turn-diff-inline .diff-card + .diff-card {
-  border-top: 1px solid var(--border-l1);
-}
-
-.turn-diff-inline .diff-head {
-  display: none;
 }
 
 /* 悬停预览浮层:portal 到 body + fixed 定位(会话行的 paint containment
@@ -2696,6 +2686,27 @@
 
 .turn-diff-preview-body .diff-body {
   max-height: none;
+}
+
+.turn-diff-preview-open {
+  flex: none;
+  padding: 6px 10px;
+  border: none;
+  border-top: 1px solid var(--border-l1);
+  background: var(--bg-layer-1);
+  color: var(--label-secondary);
+  font: inherit;
+  font-size: var(--text-meta);
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-diff-preview-open:hover,
+.turn-diff-preview-open:focus-visible {
+  color: var(--label-primary);
+  background: var(--hover-fill);
+  outline: none;
 }
 
 .turn-chrome .reason {

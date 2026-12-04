@@ -807,7 +807,7 @@ button.btn.form-action {
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--border-l1);
-  border-radius: var(--r-md);
+  border-radius: var(--dock-radius, var(--r-md));
   background: var(--composer-panel-surface);
 }
 
@@ -1158,7 +1158,7 @@ button.btn.form-action {
   overflow: hidden;
   width: 100%;
   border: 1px solid var(--border-l1);
-  border-radius: var(--r-md);
+  border-radius: var(--dock-radius, var(--r-md));
   background: var(--composer-panel-surface);
 }
 
@@ -1565,9 +1565,9 @@ button.btn.form-action {
 .permission-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 5px 0 8px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 6px 0 10px;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -1784,10 +1784,12 @@ button.btn.form-action {
 .composer-attachments {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   /* 与 .prompt-editor / .prompt-bar 共用 --composer-inset,附件芯片与正文、
-     控件行落在同一条左轴上。 */
-  padding: 0 var(--composer-inset, 10px) 10px;
+     控件行落在同一条左轴上。顶距交给卡片自己的 padding-top(否则芯片会贴住
+     卡片上沿),这里只留与正文之间的呼吸。 */
+  padding: 0 var(--composer-inset, 10px) 8px;
 }
 
 .composer-image-thumb {
@@ -1795,7 +1797,7 @@ button.btn.form-action {
   width: 72px;
   height: 72px;
   flex: none;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border-l2);
   background: var(--bg-layer-2);
@@ -1852,7 +1854,8 @@ button.btn.form-action {
   align-items: center;
   gap: 6px;
   max-width: 240px;
-  padding: 4px 10px;
+  height: 28px;
+  padding: 0 6px 0 10px;
   border: 1px solid var(--border-l2);
   border-radius: 999px;
   background: var(--bg-layer-1);
@@ -1886,15 +1889,22 @@ button.btn.form-action {
 .att-remove {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: none;
+  border-radius: 999px;
   background: transparent;
   color: var(--label-caption);
   cursor: pointer;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
 
 .att-remove:hover {
-  color: var(--error);
+  background: var(--hover-fill);
+  color: var(--label-primary);
 }
 
 /* ---- 输入框控件架:左端(添加文件 + 权限)/ 右端(发送链) ----
@@ -1911,8 +1921,8 @@ button.btn.form-action {
 }
 
 .composer-add-btn.icon-btn {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   align-items: center;
   justify-content: center;
   color: var(--label-secondary);
@@ -1926,8 +1936,8 @@ button.btn.form-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 4px;
   border: none;
   border-radius: 999px;

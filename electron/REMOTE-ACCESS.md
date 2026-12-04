@@ -114,6 +114,16 @@ POST /api/remote/redeem
 | GET | `/api/remote/relay/status` | 本机 | 中继、宿主连接、当前公网地址与加密公钥 |
 | GET | `/api/remote/pairings` | 本机 | 待配对会话 |
 | DELETE | `/api/remote/pairings/:id` | 本机 | 取消配对 |
+| GET / POST | `/api/projects` | 设备令牌 | 工作区列表 / 新工作区（可空 `dirs`，由宿主建托管目录） |
+| GET | `/api/fs/dirs?path=…` | 设备令牌 | 浏览宿主机目录；省略 `path` 返回盘符/根 |
+| POST | `/api/fs/mkdir` | 设备令牌 | `{ path, name }` 在指定目录下新建一个子文件夹 |
+| GET / POST | `/api/knowledge` | 设备令牌 | 知识库列表 / 创建 |
+| POST | `/api/knowledge/:id/markdown` | 设备令牌 | `{ files: [{ name, text }] }` 导入 Markdown |
+| POST | `/api/knowledge/:id/web` | 设备令牌 | `{ url, scope }` 抓取网页 |
+| GET | `/api/knowledge/:id/documents…` | 设备令牌 | 文档列表、预览与分页读取 |
+| POST | `/api/llm/prompt-optimize` | 设备令牌 | `{ prompt, sessionId?, provider, model, reasoningEffort? }` 返回 `{ prompt }` |
+
+远程客户端不能调用 `/api/fs/pick`，所以手机端在自己的文件选择器里读取文件，再把正文上传；知识库导入按中继请求体上限分批发送。
 
 `/api/remote/status` 给未认证远程返回的最小集：
 

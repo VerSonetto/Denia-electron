@@ -5,6 +5,8 @@ import { notify } from '../../appStore'
 import type { TranscriptNode } from '../../fold'
 import { t } from '../../i18n'
 import { invalidateSession } from '../../sessionStreams'
+import { scopeKey } from '../../sidePane'
+import { invalidateTurnChangeRecords, setTurnChanges } from '../../turnChangesStore'
 import type { TrajectoryQuote } from '../../trajectory'
 import type {
   PastedImage,
@@ -119,6 +121,9 @@ export function useSessionRewind({
         return
       }
       const result = await api.rewindSession(activeId, rewindReq.seq)
+      // 后续轮次已被截断:清掉旧分支的摘要与净变更缓存,同号新轮次重新记录。
+      invalidateTurnChangeRecords(activeId)
+      setTurnChanges(scopeKey(activeId), null)
       void inputHistoryRefresh()
       // 后端物理截断后事件 seq 重新编号,本页流引擎的 cursor 与 follow
       // 连接已失真:显式重连对齐(重拉快照校正 cursor、按需重开 follow),

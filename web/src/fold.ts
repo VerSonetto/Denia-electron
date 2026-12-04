@@ -1486,6 +1486,8 @@ export interface TurnProducedFile {
   /** 工具参数里的原始路径(相对 cwd 或绝对,原样保留)。 */
   path: string
   kind: 'write' | 'edit'
+  /** 后端净变更记录的文件类型;旧会话/工具回退没有该字段。 */
+  changeKind?: 'added' | 'modified' | 'deleted' | 'binary' | 'tooLarge'
   added: number
   removed: number
   diffs: EditDiff[]

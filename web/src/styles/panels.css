@@ -543,7 +543,7 @@
   /* 左内边距比右边的 8px 大:1px 边框 + 9px,内容正好落在 --dock-inset 上。 */
   padding: 10px 8px 10px calc(var(--dock-inset, 10px) - 1px);
   border: 1px solid var(--border-l1);
-  border-radius: var(--r-md);
+  border-radius: var(--dock-radius, var(--r-md));
   background: var(--composer-panel-surface);
   transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
 }

@@ -41,6 +41,7 @@ import type {
 import { subscribeServerEvents } from './serverEvents'
 import { noteSseFrame } from './pushChannel'
 import { encodeUtf8Base64 } from './lib/base64'
+import type { EditDiff } from './toolDisplay'
 
 export type { AgentPresetRow, AgentPresetsView } from './types'
 
@@ -1320,6 +1321,37 @@ export function getCheckpointDiff(
   seq: number,
 ): Promise<{ changes: FileDiffEntry[] }> {
   return http(`/api/sessions/${encodeURIComponent(id)}/checkpoints/${seq}/diff`)
+}
+
+/** One file in a turn's net change record. */
+export interface TurnChangeFile {
+  path: string
+  root?: string
+  kind: 'added' | 'modified' | 'deleted' | 'binary' | 'tooLarge'
+  added: number
+  removed: number
+  hunks: EditDiff[]
+}
+
+/** The read-only net change record persisted at turn end. */
+export interface TurnChangeRecord {
+  turn: number
+  status: 'recorded' | 'partial'
+  source: 'file-tools'
+  files: TurnChangeFile[]
+  added: number
+  removed: number
+  truncated: boolean
+  at: number
+}
+
+/** Read the per-turn net changes; 404 means the session predates the record. */
+export function getTurnChanges(
+  id: string,
+  turn: number,
+  signal?: AbortSignal,
+): Promise<TurnChangeRecord> {
+  return http(`/api/sessions/${encodeURIComponent(id)}/turns/${turn}/changes`, { signal })
 }
 
 export interface RewindResult {

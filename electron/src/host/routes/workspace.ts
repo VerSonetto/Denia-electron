@@ -116,7 +116,7 @@ export async function handleWorkspaceApi(
   }
   if (pathname === '/api/fs/dirs' && method === 'GET') {
     const target = url.searchParams.get('path')
-    json(res, 200, listDirectories(target))
+    jsonOrError(res, () => listDirectories(target))
     return true
   }
   if (pathname === '/api/fs/pick' && method === 'POST') {
@@ -129,14 +129,41 @@ export async function handleWorkspaceApi(
   }
   if (pathname === '/api/fs/mkdir' && method === 'POST') {
     const body = await readJson(req)
-    const dir = typeof body.path === 'string' ? body.path : ''
+    const dir = typeof body.path === 'string' ? body.path.trim() : ''
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     if (!dir || !name) {
       apiError(res, 400, 'fs/bad-request', 'path 与 name 都必填')
       return true
     }
+    // The picker creates one child of the directory the user is looking at.
+    // Reject separators, traversal and reserved Windows names instead of letting
+    // a remote client turn the request into an arbitrary path join.
+    if (
+      name === '.' ||
+      name === '..' ||
+      name.startsWith('$') ||
+      name.length > 120 ||
+      /[\\/:*?"<>|\u0000-\u001f]/u.test(name) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/iu.test(name)
+    ) {
+      apiError(res, 400, 'fs/bad-name', '文件夹名称包含不允许的字符')
+      return true
+    }
+    if (!isDirectory(dir)) {
+      apiError(res, 400, 'fs/bad-request', `不是目录：${dir}`)
+      return true
+    }
     const created = path.join(dir, name)
-    fs.mkdirSync(created, { recursive: true })
+    if (fs.existsSync(created)) {
+      apiError(res, 409, 'fs/exists', '同名文件夹已存在')
+      return true
+    }
+    try {
+      fs.mkdirSync(created)
+    } catch (error) {
+      apiError(res, 400, 'fs/mkdir-failed', errorMessage(error))
+      return true
+    }
     json(res, 200, { path: created })
     return true
   }

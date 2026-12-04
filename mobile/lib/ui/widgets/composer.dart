@@ -31,6 +31,12 @@ class Composer extends StatefulWidget {
     this.reasoningEffort,
     this.contextUsage,
     this.onContextTap,
+    this.canOptimize = false,
+    this.optimizing = false,
+    this.optimized = false,
+    this.onOptimize,
+    this.onCancelOptimize,
+    this.onUndoOptimize,
   });
 
   final TextEditingController controller;
@@ -47,6 +53,12 @@ class Composer extends StatefulWidget {
   final VoidCallback onModelTap;
   final ContextUsage? contextUsage;
   final VoidCallback? onContextTap;
+  final bool canOptimize;
+  final bool optimizing;
+  final bool optimized;
+  final VoidCallback? onOptimize;
+  final VoidCallback? onCancelOptimize;
+  final VoidCallback? onUndoOptimize;
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -169,22 +181,41 @@ class _ComposerState extends State<Composer>
     final usage = widget.contextUsage;
     final ring = usage == null
         ? const SizedBox.shrink()
-        : ContextRing(
-            usage: usage,
-            onTap: widget.onContextTap ?? () {},
-          );
+        : ContextRing(usage: usage, onTap: widget.onContextTap ?? () {});
 
+    final showOptimize =
+        (widget.canOptimize && widget.onOptimize != null) ||
+        widget.optimizing ||
+        (widget.optimized && widget.onUndoOptimize != null);
+    final optimize = _OptimizeKey(
+      optimizing: widget.optimizing,
+      optimized: widget.optimized,
+      fill: selectorFill,
+      onTap: widget.optimizing
+          ? widget.onCancelOptimize
+          : widget.optimized
+          ? widget.onUndoOptimize
+          : widget.onOptimize,
+    );
     final footer = FadeTransition(
       opacity: _fade,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.52,
+          maxWidth: MediaQuery.sizeOf(context).width * 0.64,
         ),
-        child: _ModelPill(
-          label: widget.modelLabel ?? '选择模型',
-          effort: widget.reasoningEffort,
-          fill: selectorFill,
-          onTap: widget.onModelTap,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: _ModelPill(
+                label: widget.modelLabel ?? '选择模型',
+                effort: widget.reasoningEffort,
+                fill: selectorFill,
+                onTap: widget.onModelTap,
+              ),
+            ),
+            if (showOptimize) ...[const SizedBox(width: 6), optimize],
+          ],
         ),
       ),
     );
@@ -247,11 +278,7 @@ class _TrailingCluster extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
-      children: [
-        ring,
-        if (ring is! SizedBox) const SizedBox(width: 2),
-        action,
-      ],
+      children: [ring, if (ring is! SizedBox) const SizedBox(width: 2), action],
     );
   }
 }
@@ -267,8 +294,8 @@ class _AddKey extends StatelessWidget {
     return Tooltip(
       message: '模型与权限',
       child: SizedBox(
-        width: 40,
-        height: 40,
+        width: 44,
+        height: 44,
         child: Center(
           child: Material(
             color: fill,
@@ -278,8 +305,8 @@ class _AddKey extends StatelessWidget {
               onTap: onTap,
               customBorder: const CircleBorder(),
               child: Container(
-                width: 32,
-                height: 32,
+                width: 34,
+                height: 34,
                 decoration: ShapeDecoration(
                   shape: CircleBorder(
                     side: BorderSide(
@@ -318,6 +345,7 @@ class _ModelPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasEffort = effort != null && effort!.isNotEmpty;
+    final height = MediaQuery.textScalerOf(context).scale(30).clamp(30.0, 46.0);
     return Material(
       color: fill,
       shape: const StadiumBorder(),
@@ -326,14 +354,11 @@ class _ModelPill extends StatelessWidget {
         onTap: onTap,
         customBorder: const StadiumBorder(),
         child: Container(
-          height: 30,
+          height: height,
           padding: const EdgeInsets.fromLTRB(10, 0, 6, 0),
           decoration: ShapeDecoration(
             shape: StadiumBorder(
-              side: BorderSide(
-                color: context.deniaBorderSubtle,
-                width: 0.6,
-              ),
+              side: BorderSide(color: context.deniaBorderSubtle, width: 0.6),
             ),
           ),
           child: Row(
@@ -369,6 +394,84 @@ class _ModelPill extends StatelessWidget {
   }
 }
 
+class _OptimizeKey extends StatelessWidget {
+  const _OptimizeKey({
+    required this.optimizing,
+    required this.optimized,
+    required this.fill,
+    required this.onTap,
+  });
+
+  final bool optimizing;
+  final bool optimized;
+  final Color fill;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final label = optimizing
+        ? '取消优化'
+        : optimized
+        ? '撤销优化'
+        : '优化提示词';
+    return Tooltip(
+      message: label,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: Material(
+            color: fill,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: enabled ? onTap : null,
+              customBorder: const CircleBorder(),
+              child: Container(
+                width: 34,
+                height: 34,
+                decoration: ShapeDecoration(
+                  shape: CircleBorder(
+                    side: BorderSide(
+                      color: context.deniaBorderSubtle,
+                      width: 0.6,
+                    ),
+                  ),
+                ),
+                child: Center(
+                  child: optimizing
+                      ? SizedBox(
+                          key: const ValueKey('optimize-busy'),
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: context.deniaText,
+                          ),
+                        )
+                      : Icon(
+                          optimized
+                              ? Icons.undo_rounded
+                              : Icons.auto_awesome_outlined,
+                          key: ValueKey(
+                            optimized ? 'optimize-undo' : 'optimize',
+                          ),
+                          size: 16,
+                          color: enabled
+                              ? context.deniaText
+                              : context.deniaTertiary,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PrimaryKey extends StatelessWidget {
   const _PrimaryKey({
     required this.busy,
@@ -390,8 +493,8 @@ class _PrimaryKey extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: SizedBox(
-        width: 42,
-        height: 42,
+        width: 46,
+        height: 46,
         child: FilledButton(
           onPressed: enabled ? () => onPressed() : null,
           style: FilledButton.styleFrom(
@@ -399,7 +502,7 @@ class _PrimaryKey extends StatelessWidget {
             foregroundColor: fg,
             disabledBackgroundColor: context.deniaText.withValues(alpha: 0.09),
             disabledForegroundColor: context.deniaText.withValues(alpha: 0.28),
-            minimumSize: const Size(42, 42),
+            minimumSize: const Size(46, 46),
             padding: EdgeInsets.zero,
             shape: const CircleBorder(),
           ),
@@ -414,10 +517,7 @@ class _PrimaryKey extends StatelessWidget {
                     key: const ValueKey('busy'),
                     width: 15,
                     height: 15,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: fg,
-                    ),
+                    child: CircularProgressIndicator(strokeWidth: 2, color: fg),
                   )
                 : Icon(icon, key: ValueKey(icon), size: 20),
           ),

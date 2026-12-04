@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { compactSession } from '../../agent/compact.ts'
 import { summarizeContextUsage } from '../../agent/context-usage.ts'
+import { lastTurn } from '../../agent/history.ts'
 import type { SessionDriver } from '../../agent/loop.ts'
 import type { CompletionLifecycle } from '../../agent/lifecycle.ts'
 import { presetSettings } from '../../agent/presets.ts'
@@ -19,6 +20,7 @@ import { isInside } from '../../project/store.ts'
 import type { ProjectRecord, ProjectStore } from '../../project/store.ts'
 import type { FileHistoryStore } from '../../session/file-history.ts'
 import type { SessionStore } from '../../session/store.ts'
+import { readTurnChanges, removeTurnChangesAfter } from '../../session/turn-changes.ts'
 import { discoverSkills } from '../../skills/skills.ts'
 import type { SubagentRuntime } from '../../subagents/runtime.ts'
 import type { ServerApprovalBridge } from '../approval-bridge.ts'
@@ -580,6 +582,18 @@ export async function handleSessionsApi(
         })
         return
       }
+      const turnChangesMatch = /^\/turns\/(\d+)\/changes$/.exec(rest)
+      if (turnChangesMatch && method === 'GET') {
+        const turn = Number(turnChangesMatch[1])
+        const record = readTurnChanges(store, sessionId, turn)
+        if (record === null) {
+          apiError(res, 404, 'session/turn-changes-not-found', '本轮没有可用的变更记录')
+          return
+        }
+        json(res, 200, record)
+        return
+      }
+
       if (rest === '/checkpoints' && method === 'GET') {
         const session = store.read(sessionId)
         if (!session) {
@@ -646,6 +660,11 @@ export async function handleSessionsApi(
         // both point at events that no longer exist on the new branch.
         subagents.onSessionRewound(sessionId)
         driver.forgetCacheWarm(sessionId)
+        removeTurnChangesAfter(
+          store,
+          sessionId,
+          lastTurn(store.read(sessionId)?.events ?? []),
+        )
         broadcast({ type: 'sessions-updated' })
         json(res, 200, {
           ok: true,
