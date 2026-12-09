@@ -20,6 +20,9 @@ import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
 import { CodeBlock } from './CodeBlock'
 import { renderTexToReact } from './katex'
+import { SvgBlock } from './SvgBlock'
+import { UiSpecFence } from './UiSpecView'
+import { completeSvgAt, mayContainSvg } from './svg'
 import type { PositionedBlock } from './incremental'
 import { openProjectFile } from '../fileOpen'
 
@@ -127,6 +130,23 @@ export interface MarkdownRenderContext {
   readonly footnoteOrder: string[]
   /** References rendered per identifier; drives the section's back-reference count. */
   readonly footnoteCounts: Map<string, number>
+  /**
+   * 展示能力开关(设置页控制)。缺省按「全开」处理:不传的调用方(文件读取、
+   * 设置预览等)不需要为这些能力再写一遍配置。
+   */
+  readonly features?: MarkdownFeatureFlags
+  /** 可视化界面里的动作要写回输入框时回调;缺省时按钮禁用。 */
+  readonly onUiPrompt?: (text: string) => void
+  /** 可视化界面里的选项被选中时回调。 */
+  readonly onUiChoose?: (value: string) => void
+}
+
+/** 消息渲染能力开关。 */
+export interface MarkdownFeatureFlags {
+  /** 独立 `<svg>` 片段与 ```svg 围栏是否渲染成图像。 */
+  svg?: boolean
+  /** ```denia-ui 可视化界面是否渲染(关闭后按普通代码块展示)。 */
+  visualUi?: boolean
 }
 
 /**
@@ -190,13 +210,72 @@ function renderChildren(
   nodes: readonly Md.RootContent[],
   context: MarkdownRenderContext,
 ): ReactNode[] {
-  return nodes.map((node, index) => renderNode(node, index, context))
+  const out: ReactNode[] = []
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index]!
+    // 裸 `<svg>…</svg>` 会被语法拆成多个相邻 `html` 节点(开标签/内容/闭标签),
+    // 单看任何一个都不完整。这里把连续的 `html` 片段拼起来再判断;拼出的
+    // 整段确实是完整 SVG 才交给渲染器,否则按原节点逐个展示。
+    if (node.type === 'html' && context.features?.svg !== false && !context.streaming) {
+      let end = index
+      let joined = node.value
+      while (end + 1 < nodes.length && nodes[end + 1]!.type === 'html') {
+        end += 1
+        joined += (nodes[end] as Md.Html).value
+      }
+      if (end > index && joined.trimStart().startsWith('<svg')) {
+        const span = completeSvgAt(joined, 0)
+        if (span !== null && joined.slice(span.end).trim() === '') {
+          out.push(
+            <SvgBlock key={`svg-${index}`} source={joined.slice(span.start, span.end)} fallback={joined} />,
+          )
+          index = end
+          continue
+        }
+      }
+    }
+    out.push(renderNode(node, index, context))
+  }
+  return out
+}
+
+/**
+ * 文本节点里夹带的完整 `<svg>…</svg>` 片段。
+ *
+ * 模型常把整张图当一个段落吐出来(没有围栏、也不在代码块里),此时
+ * CommonMark 会把它当普通文本。这里在文本层切开:完整片段交给 SVG 渲染器,
+ * 其余部分保持原样。不完整片段(流式中的半截)原样输出,所以不会出现
+ * "图还没到就先空一块"的跳版。
+ */
+function renderTextNode(value: string, key: Key, context: MarkdownRenderContext): ReactNode {
+  if (context.streaming || context.features?.svg === false || !mayContainSvg(value)) {
+    return value
+  }
+  const parts: ReactNode[] = []
+  let cursor = 0
+  while (cursor < value.length) {
+    const span = completeSvgAt(value, cursor)
+    if (span === null) break
+    if (span.start > cursor) parts.push(value.slice(cursor, span.start))
+    const source = value.slice(span.start, span.end)
+    parts.push(
+      <SvgBlock
+        key={`svg-${span.start}`}
+        source={source}
+        fallback={source}
+      />,
+    )
+    cursor = span.end
+  }
+  if (parts.length === 0) return value
+  if (cursor < value.length) parts.push(value.slice(cursor))
+  return <Fragment key={key}>{parts}</Fragment>
 }
 
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case 'text':
-      return node.value
+      return renderTextNode(node.value, key, context)
     case 'paragraph':
       return <p key={key}>{renderChildren(node.children, context)}</p>
     case 'heading':
@@ -236,8 +315,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return <code key={key}>{value}</code>
     }
     case 'html':
-      // No HTML parser enters the pipeline: raw HTML stays literal text.
-      return node.value
+      // 没有 HTML 解析器进入渲染管线:原始 HTML 一律按字面文本展示。唯一的
+      // 例外是完整的 `<svg>…</svg>` —— 它是图像而不是标记,交给 SVG 渲染器
+      // (清洗后才进 DOM);不完整或关闭了开关时仍然是原文。
+      return renderTextNode(node.value, key, context)
     case 'code':
       return renderCode(node, key, context)
     case 'math':
@@ -276,6 +357,40 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
 
 function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): ReactNode {
   const language = node.lang ?? undefined
+  // The grammar id is recovered from the first word of the info string,
+  // which truncates at the first non-word character.
+  const lang = language === undefined ? undefined : /^[\w-]+/.exec(language)?.[0]
+  // ```svg 是"画出来的图",不是要读的代码:整块交给 SVG 渲染器,渲染不了再
+  // 退回普通代码块。流式期间不渲染 —— 半截标记只会得到空白或闪烁。
+  if (!context.streaming && lang === 'svg' && context.features?.svg !== false) {
+    return (
+      <SvgBlock
+        key={key}
+        source={node.value}
+        fallback={<CodeBlock code={`${node.value}\n`} lang={lang} streaming={false} copyLabel={context.labels.code.copyLabel} copiedLabel={context.labels.code.copiedLabel} />}
+      />
+    )
+  }
+  // ```denia-ui 是模型生成的可视化界面(声明式规格,不是代码)。
+  if (!context.streaming && lang === 'denia-ui' && context.features?.visualUi === true) {
+    return (
+      <UiSpecFence
+        key={key}
+        source={node.value}
+        fallback={
+          <CodeBlock
+            code={`${node.value}\n`}
+            lang={lang}
+            streaming={false}
+            copyLabel={context.labels.code.copyLabel}
+            copiedLabel={context.labels.code.copiedLabel}
+          />
+        }
+        {...(context.onUiPrompt ? { onPrompt: context.onUiPrompt } : {})}
+        {...(context.onUiChoose ? { onChoose: context.onUiChoose } : {})}
+      />
+    )
+  }
   if (node.value === '') {
     // Parity: the replaced pipeline kept the stock <pre> for an empty fence.
     return (
@@ -284,9 +399,6 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
       </pre>
     )
   }
-  // The grammar id is recovered from the first word of the info string,
-  // which truncates at the first non-word character.
-  const lang = language === undefined ? undefined : /^[\w-]+/.exec(language)?.[0]
   if (!context.streaming && lang === 'math') {
     // ```math fences render as display TeX once settled.
     return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>

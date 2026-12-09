@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { loadConfig, settingsDescribe } from '../src/config.ts'
+import { loadConfig, resolveApiKey, resolveApiKeys, settingsDescribe } from '../src/config.ts'
 import { startHost } from '../src/host/server.ts'
 
 function tempHome(): string {
@@ -218,4 +218,86 @@ test('existing Rust session logs are readable and new sessions keep version 0 + 
   } finally {
     await host.close()
   }
+})
+
+test('settings keys[] resolves every configured plaintext key in order', () => {
+  const home = tempHome()
+  fs.writeFileSync(
+    path.join(home, 'settings.yaml'),
+    `\
+llm-openai:
+  providers:
+    multi:
+      baseURL: https://multi.example/v1
+      models:
+      - id: multi-1
+      keys:
+      - name: 主账号
+        apiKeyEnv: TEST_MULTI_KEY_1
+      - apiKeyEnv: TEST_MULTI_KEY_2
+      - name: 占位
+  `,
+  )
+  fs.writeFileSync(
+    path.join(home, '.credentials.yaml'),
+    'version: 1\nrefs:\n  TEST_MULTI_KEY_1: sk-one\n  TEST_MULTI_KEY_2: sk-two\n',
+  )
+  const provider = loadConfig(home).providers[0]!
+  assert.deepEqual(provider.keys, [
+    { name: '主账号', ref: 'TEST_MULTI_KEY_1', apiKey: 'sk-one' },
+    { ref: 'TEST_MULTI_KEY_2', apiKey: 'sk-two' },
+    { name: '占位' },
+  ])
+  assert.deepEqual(resolveApiKeys(provider), ['sk-one', 'sk-two'])
+  // 主 key 仍是第一把已解析的明文,旧调用点行为不变。
+  assert.equal(resolveApiKey(provider), 'sk-one')
+})
+
+test('legacy single apiKeyEnv still yields exactly one resolved key', () => {
+  const home = tempHome()
+  fs.writeFileSync(path.join(home, 'settings.yaml'), SETTINGS)
+  fs.writeFileSync(
+    path.join(home, '.credentials.yaml'),
+    'version: 1\nrefs:\n  TEST_ALPHA_KEY: sk-alpha\n  TEST_BETA_KEY: sk-beta\n',
+  )
+  const alpha = loadConfig(home).providers[0]!
+  // 兼容:旧配置合成唯一槽位,apiKeyEnv/apiKey 字段原样保留。
+  assert.equal(alpha.apiKeyEnv, 'TEST_ALPHA_KEY')
+  assert.equal(alpha.apiKey, 'sk-alpha')
+  assert.deepEqual(alpha.keys, [{ ref: 'TEST_ALPHA_KEY', apiKey: 'sk-alpha' }])
+  assert.deepEqual(resolveApiKeys(alpha), ['sk-alpha'])
+})
+
+test('keys[] entries with empty name/ref and duplicates never emit blank keys', () => {
+  const home = tempHome()
+  fs.writeFileSync(
+    path.join(home, 'settings.yaml'),
+    `\
+llm-openai:
+  providers:
+    dup:
+      baseURL: https://dup.example/v1
+      models:
+      - id: dup-1
+      keys:
+      - name: ''
+        apiKeyEnv: TEST_DUP_KEY
+      - name: dup-copy
+        apiKeyEnv: TEST_DUP_KEY
+      - apiKeyEnv: ''
+      - name: '  '
+  `,
+  )
+  fs.writeFileSync(
+    path.join(home, '.credentials.yaml'),
+    'version: 1\nrefs:\n  TEST_DUP_KEY: sk-dup\n',
+  )
+  const provider = loadConfig(home).providers[0]!
+  // 空名存为 undefined;完全空的条目(无 name/ref/apiKey)直接丢弃。
+  assert.deepEqual(provider.keys, [
+    { ref: 'TEST_DUP_KEY', apiKey: 'sk-dup' },
+    { name: 'dup-copy', ref: 'TEST_DUP_KEY', apiKey: 'sk-dup' },
+  ])
+  // 重复明文只算一把,且绝不出空串。
+  assert.deepEqual(resolveApiKeys(provider), ['sk-dup'])
 })

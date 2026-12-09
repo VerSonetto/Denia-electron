@@ -120,6 +120,9 @@ export const SUBAGENT_CODES = {
   toolNotGranted: 'subagent/tool-not-granted',
   toolHardDenied: 'subagent/tool-hard-denied',
   delegationForbidden: 'subagent/delegation-forbidden',
+  planRequired: 'subagent/plan-required',
+  planDelegationForbidden: 'subagent/plan-delegation-forbidden',
+  planArgsForbidden: 'subagent/plan-args-forbidden',
   depthConfigRemoved: 'subagent/depth-config-removed',
   ambiguousSpec: 'subagent/ambiguous-spec',
   concurrencyExceeded: 'subagent/concurrency-exceeded',
@@ -219,6 +222,7 @@ export function toolCapability(name: string): ToolCapability {
   if (name.startsWith('mcp__') || name === 'mcp_list') return 'mcp'
   switch (name) {
     case 'spawn_agent':
+    case 'spawn_plan_agent':
     case 'fork_agent':
     case 'interrupt_agent':
     case 'list_agents':
@@ -261,8 +265,55 @@ export function toolCapability(name: string): ToolCapability {
   }
 }
 
+/** Dedicated plan-mode delegation: read-only by construction, never configurable. */
+export const PLAN_SPAWN_TOOL = 'spawn_plan_agent'
+/** Descriptor marker for a plan-mode research child (not a permission level). */
+export const PLAN_SUBAGENT_MODE = 'plan'
+/**
+ * The only tools a plan research child may ever hold. Knowledge tools are host
+ * capabilities rather than registry tools, so they are named here explicitly.
+ */
+export const PLAN_READ_ONLY_TOOLS: readonly string[] = [
+  'read_file',
+  'read_tool_output',
+  'ls',
+  'glob',
+  'grep',
+  'skill',
+  'knowledge_search',
+  'knowledge_read',
+  'session_trace',
+  'send_message',
+]
+
+/**
+ * Plan-child tools that are host capabilities rather than registry tools: they
+ * have no parent grant entry, so the fixed allowlist alone authorizes them.
+ */
+export const PLAN_HOST_CAPABILITY_TOOLS: readonly string[] = [
+  'knowledge_search',
+  'knowledge_read',
+  'session_trace',
+  'send_message',
+]
+/** Ordinary delegation entries that plan mode removes from the parent surface. */
+export const PLAN_FORBIDDEN_PARENT_TOOLS: readonly string[] = [
+  'spawn_agent',
+  'fork_agent',
+  'create_subagent',
+]
+
+export function planChildToolAllowed(name: string): boolean {
+  return PLAN_READ_ONLY_TOOLS.includes(name)
+}
+
+export function isPlanSubagent(descriptor: { mode?: string } | undefined): boolean {
+  return descriptor?.mode === PLAN_SUBAGENT_MODE
+}
+
 export const CHILD_HARD_DENIED_TOOLS = new Set([
   'spawn_agent',
+  'spawn_plan_agent',
   'fork_agent',
   'interrupt_agent',
   'list_agents',
@@ -286,6 +337,42 @@ export function childHardDenied(name: string): boolean {
 export function ceilingDeniedTool(ceiling: PermissionCeiling, name: string): boolean {
   if (ceiling === 'inherit') return false
   return ['write_file', 'edit', 'bash', 'job_start', 'todo_write', 'run_checks'].includes(name)
+}
+
+/**
+ * Tools the child's own persisted grant cannot authorize, regardless of what
+ * the model calls. A plan child is stricter still: only `PLAN_READ_ONLY_TOOLS`.
+ *
+ * @returns A readable refusal, or null when the call is allowed to proceed.
+ */
+export function childExecutionDenial(
+  descriptor: { mode?: string; effectiveTools?: string[]; allowedTools?: string[]; permissionCeiling: PermissionCeiling },
+  name: string,
+): string | null {
+  if (isPlanSubagent(descriptor) && !planChildToolAllowed(name)) {
+    return `计划模式调研子代理只能使用只读工具,${name} 已被拒绝。`
+  }
+  if (childHardDenied(name)) {
+    return `子代理不能使用 ${name}：该能力禁止下放。`
+  }
+  // Reporting channels and read-only knowledge lookups are exposed to every
+  // child regardless of its grant; none of them can change project state.
+  if (
+    name === 'send_message' ||
+    name === 'session_trace' ||
+    name === 'knowledge_search' ||
+    name === 'knowledge_read'
+  ) {
+    return null
+  }
+  if (ceilingDeniedTool(descriptor.permissionCeiling, name)) {
+    return `子代理权限上限为 read-only,${name} 已被拒绝。`
+  }
+  const granted = descriptor.effectiveTools ?? legacyChildTools(descriptor.allowedTools)
+  if (!granted.includes(name)) {
+    return `当前子代理未被授予 ${name};可用工具:${granted.join('、') || '无'}。`
+  }
+  return null
 }
 
 export function effectivePermissionMode(

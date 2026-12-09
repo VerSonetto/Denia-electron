@@ -251,10 +251,12 @@ export function discoverModels(
   apiKeyEnv?: string,
   protocol?: WireProtocol,
   headers?: Record<string, string>,
+  /** 多密钥探测：逐个尝试，第一把成功即返回模型列表。 */
+  keys?: { apiKey?: string; apiKeyEnv?: string }[],
 ): Promise<DiscoveredModel[]> {
   return http<{ models: DiscoveredModel[] }>('/api/llm/discover', {
     method: 'POST',
-    body: JSON.stringify({ baseURL, apiKey, apiKeyEnv, protocol, headers }),
+    body: JSON.stringify({ baseURL, apiKey, apiKeyEnv, protocol, headers, keys }),
   }).then((data) => data.models)
 }
 

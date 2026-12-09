@@ -344,6 +344,9 @@ export async function handleSessionsApi(
             reviewer: next.reviewer,
             collaboration: next.collaboration,
           })
+          // Entering plan mode revokes execution already in flight: running
+          // children, queued messages and their background jobs.
+          if (mode === 'plan') subagents.enforcePlan(sessionId)
           json(res, 200, { mode, selection: next })
           return
         }

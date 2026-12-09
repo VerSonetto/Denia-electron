@@ -1942,6 +1942,17 @@
   scrollbar-gutter: stable;
 }
 
+/* 工具分组在运行中才成为内部滚动框:列表还在长,读者要跟的是最新一条。
+   历史组(运行已结束)不加上限,展开即完整列表 —— 与改动前的静态表现
+   一致。上限/滚动条设置与 .work-process-body 同一档,两种模式的运行态
+   读起来是同一件事。 */
+.tool-group-children.tool-group-running {
+  max-height: min(400px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior-y: auto;
+  scrollbar-gutter: stable;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .work-process-head .work-process-live {
     animation: none;

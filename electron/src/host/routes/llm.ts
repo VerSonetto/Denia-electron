@@ -102,51 +102,31 @@ export async function handleLlmApi(
           if (typeof value === 'string') headers[name] = value
         }
       }
-      let key = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
-      if (!key && typeof body.apiKeyEnv === 'string' && body.apiKeyEnv.trim()) {
-        const ref = body.apiKeyEnv.trim()
-        key = process.env[ref]?.trim() || loadCredentialRefs(ctx.home)[ref]?.trim() || ''
-      }
-      if (body.protocol === 'gemini-generate-content') {
-        // Gemini's native list is `{models:[{name:"models/..."}]}` and auth is
-        // an API-key header, not the OpenAI Bearer token.
-        if (key) headers['x-goog-api-key'] = key
-        const response = await fetch(`${geminiBaseURL(baseURL)}/models?pageSize=1000`, { headers })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const payload = (await response.json()) as {
-          models?: Array<{
-            name?: string
-            displayName?: string
-            description?: string
-            supportedGenerationMethods?: string[]
-          }>
+      const multiKey = Array.isArray(body.keys)
+      const candidates = discoverKeyCandidates(ctx.home, body)
+      let lastError: unknown = null
+      let attempts = 0
+      for (const key of candidates) {
+        attempts += 1
+        try {
+          const models =
+            body.protocol === 'gemini-generate-content'
+              ? await listGeminiModels(baseURL, key, headers)
+              : await listOpenAiModels(baseURL, key, headers)
+          json(res, 200, { models })
+          return true
+        } catch (error) {
+          // 第一把失败不代表网关不可达:换下一把接着试,最后才报错。
+          lastError = error
         }
-        const models = (payload.models ?? [])
-          .filter((entry) => (entry.supportedGenerationMethods ?? ['generateContent']).includes('generateContent'))
-          .map((entry) => {
-            if (typeof entry.name !== 'string') return null
-            const id = geminiModelID(entry.name)
-            return {
-              id,
-              name: typeof entry.displayName === 'string' ? entry.displayName : id,
-              ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
-            }
-          })
-          .filter((entry): entry is { id: string; name: string; description?: string } => entry !== null)
-          .sort(compareModelNames)
-        json(res, 200, { models })
-        return true
       }
-      if (key) headers.authorization = `Bearer ${key}`
-      const response = await fetch(`${baseURL.replace(/\/+$/, '')}/models`, { headers })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const payload = (await response.json()) as { data?: { id?: string }[] }
-      const models = (payload.data ?? [])
-        .map((entry) => entry.id)
-        .filter((id): id is string => typeof id === 'string')
-        .map((id) => ({ id, name: id }))
-        .sort(compareModelNames)
-      json(res, 200, { models })
+      const reason = errorMessage(lastError)
+      apiError(
+        res,
+        502,
+        'llm/discover-failed',
+        multiKey ? `已尝试 ${attempts} 把密钥:${reason}` : reason,
+      )
     } catch (error) {
       apiError(res, 502, 'llm/discover-failed', errorMessage(error))
     }
@@ -164,6 +144,83 @@ export async function handleLlmApi(
 }
 
 const CHAT_ROLES: ReadonlySet<string> = new Set(['system', 'user', 'assistant', 'tool'])
+
+/**
+ * 探测用密钥候选:显式 `keys` 数组优先(空明文条目跳过),否则沿用旧的
+ * `apiKey` → `apiKeyEnv` 单把逻辑。旧路径即使没有密钥也返回一项,
+ * 让无需鉴权的网关照旧可用。
+ */
+function discoverKeyCandidates(home: string, body: Record<string, unknown>): string[] {
+  if (Array.isArray(body.keys)) {
+    const credentials = loadCredentialRefs(home)
+    const resolved: string[] = []
+    for (const entry of body.keys) {
+      if (!isRecord(entry)) continue
+      const inline = typeof entry.apiKey === 'string' ? entry.apiKey.trim() : ''
+      const ref = typeof entry.apiKeyEnv === 'string' ? entry.apiKeyEnv.trim() : ''
+      const key = inline || (ref ? process.env[ref]?.trim() || credentials[ref]?.trim() || '' : '')
+      if (key && !resolved.includes(key)) resolved.push(key)
+    }
+    if (resolved.length > 0) return resolved
+  }
+  let key = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+  if (!key && typeof body.apiKeyEnv === 'string' && body.apiKeyEnv.trim()) {
+    const ref = body.apiKeyEnv.trim()
+    key = process.env[ref]?.trim() || loadCredentialRefs(home)[ref]?.trim() || ''
+  }
+  return [key]
+}
+
+/** Gemini 原生列表:`{models:[{name:"models/..."}]}`,鉴权走 API-key 头。 */
+async function listGeminiModels(
+  baseURL: string,
+  key: string,
+  baseHeaders: Record<string, string>,
+) {
+  const headers: Record<string, string> = { ...baseHeaders }
+  if (key) headers['x-goog-api-key'] = key
+  const response = await fetch(`${geminiBaseURL(baseURL)}/models?pageSize=1000`, { headers })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const payload = (await response.json()) as {
+    models?: Array<{
+      name?: string
+      displayName?: string
+      description?: string
+      supportedGenerationMethods?: string[]
+    }>
+  }
+  return (payload.models ?? [])
+    .filter((entry) => (entry.supportedGenerationMethods ?? ['generateContent']).includes('generateContent'))
+    .map((entry) => {
+      if (typeof entry.name !== 'string') return null
+      const id = geminiModelID(entry.name)
+      return {
+        id,
+        name: typeof entry.displayName === 'string' ? entry.displayName : id,
+        ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
+      }
+    })
+    .filter((entry): entry is { id: string; name: string; description?: string } => entry !== null)
+    .sort(compareModelNames)
+}
+
+/** OpenAI 兼容列表:`{data:[{id}]}`,鉴权走 Bearer。 */
+async function listOpenAiModels(
+  baseURL: string,
+  key: string,
+  baseHeaders: Record<string, string>,
+) {
+  const headers: Record<string, string> = { ...baseHeaders }
+  if (key) headers.authorization = `Bearer ${key}`
+  const response = await fetch(`${baseURL.replace(/\/+$/, '')}/models`, { headers })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const payload = (await response.json()) as { data?: { id?: string }[] }
+  return (payload.data ?? [])
+    .map((entry) => entry.id)
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => ({ id, name: id }))
+    .sort(compareModelNames)
+}
 
 /** `messages` wins over the single-prompt convenience field, like the Rust host. */
 function chatMessagesOf(body: Record<string, unknown>): ChatMessage[] | null {

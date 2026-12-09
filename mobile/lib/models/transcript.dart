@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../core/json.dart';
 import 'ask.dart';
 import 'session.dart';
@@ -183,9 +185,76 @@ class ToolItem extends TranscriptItem {
   AskResolution? askResolution;
   bool askClosed = false;
 
+  /// `todo_write` 的清单快照（整表替换），解析失败时为 null。
+  List<TodoStep>? todos;
+
+  /// 上一次 `todo_write` 的清单，用来标出本次推进了哪几条。
+  List<TodoStep>? previousTodos;
+
   bool get isRunning => result == null && askResolution == null && !askClosed;
   bool get hasExpandableBody =>
       args.trim().isNotEmpty || result != null || liveOutput.isNotEmpty;
+
+  /// 这条工具调用是否该按待办进度渲染，而不是普通工具行。
+  bool get rendersTodoSteps =>
+      name == 'todo_write' && todos != null && todos!.isNotEmpty;
+}
+
+/// 一条待办（与宿主 `TodoItem` 对齐）。
+enum TodoStatus { pending, inProgress, completed }
+
+class TodoStep {
+  const TodoStep({required this.content, required this.status});
+
+  final String content;
+  final TodoStatus status;
+
+  static TodoStatus? _statusOf(Object? raw) {
+    return switch (raw) {
+      'pending' => TodoStatus.pending,
+      'in_progress' => TodoStatus.inProgress,
+      'completed' => TodoStatus.completed,
+      _ => null,
+    };
+  }
+
+  /// 解析单条待办（`todo-write` 事件里的元素）。
+  static TodoStep? parseOne(Object? raw) {
+    if (raw is! Map) return null;
+    final content = raw['content'];
+    final status = _statusOf(raw['status']);
+    if (content is! String || content.trim().isEmpty || status == null) return null;
+    return TodoStep(content: content.trim(), status: status);
+  }
+
+  /// 解析 `todo_write` 的 JSON 参数。
+  ///
+  /// 只有整表结构都成立才返回清单：半截或畸形参数意味着模型还没写完，
+  /// 此时按普通工具行展示才是诚实的（步骤栏只表达"已确定的计划"）。
+  static List<TodoStep>? parse(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final todos = decoded['todos'];
+    if (todos is! List || todos.isEmpty) return null;
+    final steps = <TodoStep>[];
+    for (final entry in todos) {
+      if (entry is! Map) return null;
+      final content = entry['content'];
+      final status = _statusOf(entry['status']);
+      if (content is! String || content.trim().isEmpty || status == null) {
+        return null;
+      }
+      steps.add(TodoStep(content: content.trim(), status: status));
+    }
+    return steps;
+  }
 }
 
 enum NoticeKind { info, warning, error, compaction, command }
@@ -244,6 +313,17 @@ class TranscriptFolder {
   bool running = false;
   String? title;
 
+  /// 最近一次 `todo-write` 的清单快照：供下一次调用比对变化。
+  List<TodoStep>? _lastTodos;
+  String? _latestTodoCallId;
+
+  /// 最近一次 todo_write 工具行；`todo-write` 事件到达时按它回填。
+  ToolItem? _latestTodoTool() {
+    final id = _latestTodoCallId;
+    if (id == null) return null;
+    return _tools[id];
+  }
+
   int _lastSeq = 0;
   int get lastSeq => _lastSeq;
 
@@ -259,6 +339,8 @@ class TranscriptFolder {
     running = false;
     title = null;
     _lastSeq = 0;
+    _lastTodos = null;
+    _latestTodoCallId = null;
   }
 
   void apply(SessionEnvelope event) {
@@ -323,20 +405,55 @@ class TranscriptFolder {
         final callId = asStringOrNull(data['call_id']);
         if (callId == null) return;
         final existing = _tools[callId];
+        final name = asString(data['name'], 'tool');
+        final args = asString(data['arguments']);
         if (existing == null) {
           final item = ToolItem(
             seq: event.seq,
             callId: callId,
-            name: asString(data['name'], 'tool'),
-            args: asString(data['arguments']),
+            name: name,
+            args: args,
           );
+          if (name == 'todo_write') {
+            // 上一次清单就是"本次之前的快照":todo_write 是整表替换，所以
+            // 只保留最近一次成功解析的清单即可标出推进了哪几条。
+            item.previousTodos = _lastTodos;
+            final parsed = TodoStep.parse(args);
+            item.todos = parsed;
+            _latestTodoCallId = callId;
+            // 参数解析出来的清单同样推进快照：`todo-write` 事件在旧日志里可能
+            // 缺失（或回放被截断），只靠事件会让下一次调用比对不到上一次。
+            if (parsed != null) _lastTodos = parsed;
+          }
           _tools[callId] = item;
           items.add(item);
         } else {
-          existing.args = asString(data['arguments'], existing.args);
+          existing.args = args;
           existing.seq = event.seq;
+          if (existing.name == 'todo_write') {
+            existing.todos = TodoStep.parse(args);
+          }
         }
         return;
+      case 'todo-write': {
+        // 工具执行时发出的权威清单：以它为准，覆盖参数解析的结果。
+        final steps = <TodoStep>[];
+        final raw = data['todos'];
+        if (raw is List) {
+          for (final entry in raw) {
+            final step = TodoStep.parseOne(entry);
+            if (step != null) steps.add(step);
+          }
+        }
+        if (steps.isEmpty) return;
+        _lastTodos = steps;
+        final item = _latestTodoTool();
+        if (item != null) {
+          if (item.todos == null) item.previousTodos = null;
+          item.todos = steps;
+        }
+        return;
+      }
       case 'tool-result':
         if (data['replaces'] != null) return;
         final callId = asStringOrNull(data['call_id']);

@@ -50,6 +50,10 @@ import {
   normalizeConversationFoldMode,
   setConversationFoldMode,
 } from './features/conversation/foldMode'
+import {
+  normalizeRichRendering,
+  setRichRendering,
+} from './features/conversation/richRendering'
 import { useSidebarCollapse } from './hooks/useSidebarCollapse'
 import { useSplitView } from './hooks/useSplitView'
 import { registerOpenFile } from './fileOpen'
@@ -444,6 +448,7 @@ export default function App() {
         setConversationFoldMode(
           normalizeConversationFoldMode(console?.value.conversationFoldMode),
         )
+        setRichRendering(normalizeRichRendering(console?.value.richRendering))
         bumpCatalogTick()
       })
       .catch(() => {})

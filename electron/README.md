@@ -49,6 +49,14 @@ HTTP/SSE 与宿主通信，因此宿主在进程内起一个本地 HTTP 服务�
   等待、`step` 边界转 `agent-delivery`，模型空闲则立即唤醒；
   fork 只复制已闭合历史；`/api/subagent-profiles`、`/api/subagent-tools`
   与 `/api/sessions/:id/agents`
+- **计划模式的委派边界**：计划模式隐藏并拒绝 `spawn_agent` / `fork_agent` /
+  `create_subagent`，只开放 `spawn_plan_agent`。该工具没有可配置面（只收
+  `prompt` 与可选 `description`），固定使用内置只读调研角色与只读工具集
+  （读取、检索、知识库、轨迹、向父代理汇报），不支持 profile、inline、模型或
+  权限参数，退出计划后也不升级。父会话切入 plan 会暂停已有执行型子代理、
+  取消其当前轮次并清理后台任务；`send_message` 不能唤醒它们，重启恢复也不会
+  自动续跑。子代理的执行授权以持久化 descriptor 为准，实际派发前统一复核，
+  隐藏工具被模型直接调用时会得到可读拒绝。
 - **技能**：项目/用户/内置分层发现，`SKILL.md` + 资源读取，`skill` 工具，
   `<available_skills>` 目录注入，`/api/skills` 管理端点与 `disabled-skills.json`
 - **项目记忆**：`<home>/memories/projects/<slug>-<sha16>/memory/` 桶；

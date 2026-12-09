@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
+import '../../markdown/math_span.dart';
+import '../../markdown/svg_block.dart';
+import '../../markdown/svg_sanitize.dart';
 import '../../theme.dart';
 
 /// Monochrome reading-first Markdown renderer evolved from Denia Desktop
@@ -177,7 +180,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (node is md.Text) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: Text(node.text, style: bodyStyle),
+        child: _textWithMath(context, node.text, bodyStyle),
       );
     }
     if (node is! md.Element) return const SizedBox.shrink();
@@ -186,6 +189,11 @@ class _MarkdownViewState extends State<MarkdownView> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 11),
           child: _rich(context, node.children ?? const [], bodyStyle),
+        );
+      case 'html':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 11),
+          child: _htmlBlock(context, node, bodyStyle),
         );
       case 'h1':
       case 'h2':
@@ -224,6 +232,12 @@ class _MarkdownViewState extends State<MarkdownView> {
           ),
         );
       case 'pre':
+        // ```svg 与 ```math 围栏是图/公式，不是代码：先交给专用渲染器，
+        // 渲染不了再退回代码块。流式期间不渲染 —— 半截标记只会得到空白。
+        if (!widget.streaming) {
+          final rendered = _diagramFence(context, node);
+          if (rendered != null) return rendered;
+        }
         return Padding(
           padding: const EdgeInsets.only(bottom: 13),
           child: _CodeBlock(element: node),
@@ -497,8 +511,162 @@ class _MarkdownViewState extends State<MarkdownView> {
     );
   }
 
+  /// 纯文本块：含公式时拆成「文字 Widget + 公式 Widget」的流式排列，
+  /// 否则保持原来的单行 `Text`（不额外包一层，布局与性能都不变）。
+  ///
+  /// 行内公式必须用 `WidgetSpan` 才能与文字同排；但一个块里出现块级公式时
+  /// 只能整段落排。两种混用时以块级为准：内容顺序与阅读顺序一致，比强行
+  /// 塞进一行更可读。
+  Widget _textWithMath(BuildContext context, String text, TextStyle style) {
+    final spans = findMathSpans(text);
+    if (spans.isEmpty) return Text(text, style: style);
+    final hasDisplay = spans.any((span) => span.display);
+    if (!hasDisplay) return Text.rich(_richWithMath(context, text, style));
+
+    final blocks = <Widget>[];
+    var cursor = 0;
+    for (final span in spans) {
+      if (span.start > cursor) {
+        final chunk = text.substring(cursor, span.start);
+        if (chunk.trim().isNotEmpty) {
+          blocks.add(Text.rich(_richWithMath(context, chunk, style)));
+        }
+      }
+      blocks.add(MathView(tex: span.tex, display: span.display, compact: widget.compact));
+      cursor = span.end;
+    }
+    if (cursor < text.length) {
+      final tail = text.substring(cursor);
+      if (tail.trim().isNotEmpty) {
+        blocks.add(Text.rich(_richWithMath(context, tail, style)));
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: blocks,
+    );
+  }
+
+  /// 一段文字 + 行内公式的 `Text.rich`。
+  InlineSpan _richWithMath(BuildContext context, String text, TextStyle style) {
+    final spans = findMathSpans(text);
+    if (spans.isEmpty) return TextSpan(text: text, style: style);
+    final children = <InlineSpan>[];
+    var cursor = 0;
+    for (final span in spans) {
+      if (span.start > cursor) {
+        children.add(TextSpan(text: text.substring(cursor, span.start)));
+      }
+      children.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: MathView(tex: span.tex, display: false, compact: widget.compact),
+        ),
+      );
+      cursor = span.end;
+    }
+    if (cursor < text.length) children.add(TextSpan(text: text.substring(cursor)));
+    return TextSpan(style: style, children: children);
+  }
+
+  /// 裸 HTML：只有「整段就是一个完整 SVG」才当图，其余仍是字面文本。
+  ///
+  /// markdown 包把 `<svg>`、其子元素与 `</svg>` 拆成相邻的多个 html 节点，
+  /// 单个节点永远不完整。这里把本段的 html 节点拼起来再判断；拼接后仍有
+  /// 其它内容说明是混排，按原文展示。
+  Widget? _htmlBlock(BuildContext context, md.Element node, TextStyle style) {
+    final joined = _siblingHtmlAt(node);
+    if (joined == null) return null;
+    final markup = sanitizeSvg(joined);
+    if (markup == null) return Text(joined, style: style);
+    return SvgImageBox(
+      markup: markup,
+      fallback: Text(joined, style: style),
+    );
+  }
+
+  /// 当前 html 节点及其后相邻 html 节点拼成的完整 SVG 片段。
+  String? _siblingHtmlAt(md.Element node) {
+    final nodes = _nodes;
+    final index = nodes.indexOf(node);
+    if (index < 0) return null;
+    final buffer = StringBuffer();
+    for (var cursor = index; cursor < nodes.length; cursor += 1) {
+      final current = nodes[cursor];
+      if (current is! md.Element || current.tag != 'html') break;
+      buffer.write(current.textContent);
+      final text = buffer.toString();
+      if (text.toLowerCase().contains('</svg>')) return text;
+    }
+    return null;
+  }
+
+  /// ```svg / ```math 围栏。
+  Widget? _diagramFence(BuildContext context, md.Element pre) {
+    md.Element? code;
+    for (final child in pre.children ?? const <md.Node>[]) {
+      if (child is md.Element && child.tag == 'code') {
+        code = child;
+        break;
+      }
+    }
+    final language = _fenceLanguage(code);
+    if (language == null) return null;
+    final source = code?.textContent ?? pre.textContent;
+    if (language == 'svg') {
+      final markup = sanitizeSvg(source);
+      final fallback = Text(
+        source.trimRight(),
+        style: monoStyle(context, size: 12, color: context.deniaMuted),
+      );
+      // 清洗失败说明这段内容不该当图：交回代码块（返回 null 让上层处理）。
+      if (markup == null) return null;
+      return SvgImageBox(markup: markup, fallback: fallback);
+    }
+    if (language == 'math' || language == 'latex' || language == 'tex') {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: MathView(tex: source, display: true, compact: widget.compact),
+      );
+    }
+    return null;
+  }
+
+  static String? _fenceLanguage(md.Element? code) {
+    final className = code?.attributes['class'];
+    if (className == null) return null;
+    for (final part in className.split(' ')) {
+      if (part.startsWith('language-') && part.length > 9) {
+        return part.substring(9).toLowerCase();
+      }
+    }
+    return null;
+  }
+
   InlineSpan _inline(BuildContext context, md.Node node, TextStyle style) {
-    if (node is md.Text) return TextSpan(text: node.text, style: style);
+    if (node is md.Text) {
+      // 行内公式只在段落/标题等内联上下文里出现；纯文本节点是它唯一的入口。
+      final spans = findMathSpans(node.text);
+      if (spans.isEmpty) return TextSpan(text: node.text, style: style);
+      final children = <InlineSpan>[];
+      var cursor = 0;
+      for (final span in spans) {
+        if (span.start > cursor) {
+          children.add(TextSpan(text: node.text.substring(cursor, span.start)));
+        }
+        children.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: MathView(tex: span.tex, display: false, compact: widget.compact),
+          ),
+        );
+        cursor = span.end;
+      }
+      if (cursor < node.text.length) {
+        children.add(TextSpan(text: node.text.substring(cursor)));
+      }
+      return TextSpan(style: style, children: children);
+    }
     if (node is! md.Element) return const TextSpan();
     switch (node.tag) {
       case 'strong':

@@ -12,6 +12,13 @@ import { formatClock, sanitizeErrorText } from './catalogUtils'
 import type { DiscoveredModel, WireProtocol } from '../../types'
 import styles from './DiscoverFlow.module.css'
 
+export interface DiscoverKeyDraft {
+  /** 表单里尚未保存的明文草稿。 */
+  apiKey?: string
+  /** 已保存的凭据引用名。 */
+  apiKeyEnv?: string
+}
+
 export interface DiscoverParams {
   baseURL: string
   apiKey?: string
@@ -19,6 +26,8 @@ export interface DiscoverParams {
   protocol: WireProtocol
   /** 一次性附加请求头(值支持 `${REF}` 引用),仅本次探测使用。 */
   headers?: Record<string, string>
+  /** 表单里的全部密钥(含未保存草稿);有它就逐把尝试。 */
+  keys?: DiscoverKeyDraft[]
 }
 
 export function DiscoverFlow({
@@ -57,6 +66,10 @@ export function DiscoverFlow({
         params.apiKey?.trim() ? undefined : params.apiKeyEnv?.trim() || undefined,
         params.protocol,
         params.headers,
+        params.keys?.map((entry) => ({
+          apiKey: entry.apiKey?.trim() || undefined,
+          apiKeyEnv: entry.apiKeyEnv?.trim() || undefined,
+        })),
       )
       if (controller.signal.aborted) return
       setModels(found)

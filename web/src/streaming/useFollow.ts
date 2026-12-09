@@ -75,6 +75,15 @@ export interface FollowOptions {
    * false:流式结束后才手动展开的内层区(思考框),让读者从头读。
    */
   alignOnAttach?: boolean
+  /**
+   * 挂载时的归属:true(缺省)= 吸底;false = 视为读者已经上翻(脱跟)。
+   *
+   * 缺省保持 true 是给外层对话流用的 —— 首屏/切会话本来就该跟最新内容。
+   * 内层历史区(结束后才展开的思考框、已结束的工作步骤组)相反:它们
+   * 不该在内容轻微回流(图片尺寸、Markdown 重排)时把读者拽到底部,
+   * 只有读者自己回到底部或程序性回底才恢复跟随。
+   */
+  stickOnMount?: boolean
 }
 
 export interface FollowHandle {
@@ -115,9 +124,9 @@ export function useFollow<T extends HTMLElement>(
   ref: MutableRefObject<T | null>,
   options: FollowOptions = {},
 ): FollowHandle {
-  const { active = false, alignOnAttach = true } = options
-  const [stick, setStickState] = useState(true)
-  const stickRef = useRef(true)
+  const { active = false, alignOnAttach = true, stickOnMount = true } = options
+  const [stick, setStickState] = useState(stickOnMount)
+  const stickRef = useRef(stickOnMount)
 
   /** 我们最后一次写入的 scrollTop;-1 表示当前没有待认领的滚动。 */
   const ledgerRef = useRef(-1)

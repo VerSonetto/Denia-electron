@@ -21,6 +21,8 @@ export interface GatewayRequest {
   prompt_cache_key?: string
   /** Long-cache tier requested for this route. */
   prompt_cache_retention?: string
+  /** `Authorization` header the adapter sent; multi-key tests assert on it. */
+  authorization?: string
 }
 
 export interface GatewayPlan {
@@ -80,8 +82,11 @@ export async function startMockGateway(
       } catch {
         /* ignore */
       }
-      requests.push(body)
-      const plan = respond(body)
+      // 一份记录订阅者看到的完整请求:respond 拿到的对象与 requests 里的一致,
+      // 认证头可见(多 key 测试要按 Authorization 决定应答)。
+      const recorded: GatewayRequest = { ...body, authorization: req.headers.authorization ?? '' }
+      requests.push(recorded)
+      const plan = respond(recorded)
       if (plan.fail?.status !== undefined) {
         const headers: Record<string, string> = { 'content-type': 'application/json' }
         if (plan.fail.retryAfter !== undefined) headers['retry-after'] = plan.fail.retryAfter

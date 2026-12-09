@@ -20,19 +20,33 @@ import styles from './ProvidersPanel.module.css'
 const ProviderCard = memo(function ProviderCard({
   route,
   profile,
-  credential,
+  credentials,
   onEdit,
   onRemove,
   onTest,
 }: {
   route: string
   profile: ProviderRoute['profile']
-  credential: CredentialInfo | undefined
+  credentials: Record<string, CredentialInfo>
   onEdit: () => void
   onRemove: () => void
   onTest: () => void
 }) {
-  const missing = !credential?.configured
+  // 旧 apiKeyEnv 与新 keys[] 一起数:多密钥网关显示「已配置 x / 共 y」。
+  const refs: string[] = []
+  const seen = new Set<string>()
+  const addRef = (value: unknown): void => {
+    if (typeof value !== 'string' || value === '' || seen.has(value)) return
+    seen.add(value)
+    refs.push(value)
+  }
+  if (profile.keys && profile.keys.length > 0) {
+    for (const entry of profile.keys) addRef(entry?.apiKeyEnv)
+  }
+  if (refs.length === 0) addRef(profile.apiKeyEnv)
+  const total = refs.length
+  const configured = refs.filter((ref) => credentials[ref]?.configured).length
+  const missing = total === 0 || configured === 0
   return (
     <article className={styles.card}>
       <div className={styles.cardHead}>
@@ -43,7 +57,7 @@ const ProviderCard = memo(function ProviderCard({
         {missing ? (
           <Badge tone="err">{t('apiKeyMissing')}</Badge>
         ) : (
-          <Badge tone="ok">{t('apiKeySet')}</Badge>
+          <Badge tone="ok">{t('llm.provider.keysBadge', { configured, total })}</Badge>
         )}
       </div>
       <div className={styles.cardMeta}>
@@ -155,7 +169,7 @@ export function ProvidersPanel({
               key={route}
               route={route}
               profile={profile}
-              credential={profile.apiKeyEnv ? credentials[profile.apiKeyEnv] : undefined}
+              credentials={credentials}
               onEdit={() => onEdit(route)}
               onRemove={() => setRemoving({ route, profile })}
               onTest={() => onOpenProbe(route)}

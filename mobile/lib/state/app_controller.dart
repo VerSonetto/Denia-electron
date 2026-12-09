@@ -384,19 +384,27 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<bool> _connectTo(PairedServer server) async {
+  Future<bool> _connectTo(PairedServer server, {bool silent = false}) async {
     if (_disposed) return false;
     _cancelPendingConnect();
     final generation = ++_connectGeneration;
-    _stopGlobalEvents();
-    _api?.dispose();
-    _api = null;
-    _relayTransport?.dispose();
-    _relayTransport = null;
+    // A silent switch keeps the current client alive while the candidates are
+    // probed: owning a working (if partly dead) transport is what lets the
+    // open chat keep its draft and transcript, and keeps the global channel
+    // delivering, instead of losing both for the duration of a route change.
+    final previousApi = _api;
+    final previousRelay = _relayTransport;
+    if (!silent) {
+      _stopGlobalEvents();
+      _api = null;
+      _relayTransport = null;
+      previousApi?.dispose();
+      previousRelay?.dispose();
+    }
     final sameServer = _activeServer?.serverId == server.serverId;
     _resetCatalog(keepCached: sameServer);
     _activeServer = server;
-    _phase = AppPhase.connecting;
+    if (!silent) _phase = AppPhase.connecting;
     _lastError = null;
     _globalFailures = 0;
     notifyListeners();
@@ -471,6 +479,19 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     } on _NoCandidateException catch (error) {
       if (_disposed || generation != _connectGeneration) return false;
+      // A silent switch keeps the previous client: it is the only transport
+      // the user has, and a failed route change must not turn a working
+      // conversation into an offline screen.
+      if (silent && previousApi != null) {
+        _api = previousApi;
+        _relayTransport = previousRelay;
+        _lastError = null;
+        // `_connectTo` stopped the global channel for the probe; the kept
+        // client still owns it, so it has to be reopened here.
+        _startGlobalEvents();
+        notifyListeners();
+        return false;
+      }
       _phase = AppPhase.offline;
       _lastError = error.lastFailure == null
           ? '没有可用的桌面端地址'
@@ -487,6 +508,10 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
 
+    // The winning transport replaces the previous one; a silent switch still
+    // tears the old client down here, just not before the new one is proven.
+    previousApi?.dispose();
+    previousRelay?.dispose();
     _relayTransport = winner.transport;
     _api = winner.api;
     var updated = server.copyWith(
@@ -507,6 +532,9 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     await _persist();
     if (_disposed || generation != _connectGeneration) return false;
+    // A silent switch left the old channel running; restart it so it is
+    // rebuilt from the new cursor rather than left on the disposed client.
+    if (silent) _stopGlobalEvents();
     _startGlobalEvents();
     await Future.wait([refreshSessions(), _loadProjects(), _loadCatalog()]);
     return true;
@@ -998,11 +1026,11 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     final server = _activeServer;
     if (server == null || _phase != AppPhase.online) return;
     _failoverInFlight = true;
-    _phase = AppPhase.connecting;
-    _lastError = '连接中断，正在切换线路…';
-    notifyListeners();
+    // Switching routes is a repair, not an outage: the current screen keeps
+    // running and the switch happens underneath, so an open conversation is
+    // not torn down (and does not lose its draft) for a few seconds.
     try {
-      await _connectTo(server);
+      await _connectTo(server, silent: true);
     } finally {
       _failoverInFlight = false;
     }

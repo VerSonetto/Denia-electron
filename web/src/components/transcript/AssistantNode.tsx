@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { localeRevision, t } from '../../i18n'
 import { MarkdownText } from '../../markdown/MarkdownText'
 import type { MarkdownLabels } from '../../markdown/MarkdownText'
+import { markdownFeaturesOf, useRichRendering } from '../../features/conversation/richRendering'
 import { assistantHasContent, type TranscriptNode } from '../../fold'
 import { BranchMessageButton, CopyMessageButton } from '../CopyMessageButton'
 import { ThinkRow } from './ThinkRow'
@@ -10,11 +11,17 @@ export function AssistantNode({
   node,
   showActions,
   onFork,
+  onUiPrompt,
+  onUiChoose,
 }: {
   node: Extract<TranscriptNode, { kind: 'assistant' }>
   /** 已结束轮次的最后一条助手消息显示图标簇(每个已完成轮次都可分支)。 */
   showActions: boolean
   onFork?: (seq: number) => void
+  /** 可视化界面的动作写回输入框。 */
+  onUiPrompt?: (text: string) => void
+  /** 可视化界面的选项被选中。 */
+  onUiChoose?: (value: string) => void
 }) {
   // markdown chrome 文案:locale 变化时重建(引用变化让流式渲染缓存失效);
   // locale 稳定时保持同一引用,流式缓存在 chunk 间存活。
@@ -25,6 +32,8 @@ export function AssistantNode({
     }),
     [localeRevision()],
   )
+  // 能力开关走订阅:设置里关掉可视化界面后,已渲染的消息立即回到代码块形态。
+  const features = markdownFeaturesOf(useRichRendering())
   if (!assistantHasContent(node) && !showActions) return null
   const copyText = node.blocks
     .filter((block) => block.kind === 'text')
@@ -70,7 +79,14 @@ export function AssistantNode({
         }
         return (
           <div key={index} className="prose">
-            <MarkdownText text={block.text} streaming={node.streaming && index === node.blocks.length - 1} labels={labels} />
+            <MarkdownText
+              text={block.text}
+              streaming={node.streaming && index === node.blocks.length - 1}
+              labels={labels}
+              features={features}
+              {...(onUiPrompt ? { onUiPrompt } : {})}
+              {...(onUiChoose ? { onUiChoose } : {})}
+            />
           </div>
         )
       })}

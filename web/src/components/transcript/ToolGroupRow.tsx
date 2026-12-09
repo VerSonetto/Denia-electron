@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { t } from '../../i18n'
 import type { ToolGroupRow as ToolGroupData } from '../../fold'
 import { IconChevron, IconGrep, IconTerminal } from '../icons'
+import { FollowingBody } from './FollowingBody'
 import { ToolRow } from './ToolRow'
 
 /** 连续同类工具的聚合摘要；展开后仍是各自的普通工具行。 */
@@ -49,11 +50,18 @@ export function ToolGroup({ row }: { row: ToolGroupData }) {
         </span>
       </button>
       {open && (
-        <div className="disc-body tool-group-children">
+        /* 分组体本身没有高度上限(历史组展开就是完整列表)。运行中才套上
+           与工作步骤组同一档的上限并吸底:这时列表还在长,读者要跟的是
+           最新一条;运行结束移除上限,回到原来的静态表现。 */
+        <FollowingBody
+          className={`disc-body tool-group-children${running ? ' tool-group-running' : ''}`}
+          active={running}
+          alignOnAttach={running}
+        >
           {row.tools.map((tool) => (
             <ToolRow key={tool.callId} node={tool} />
           ))}
-        </div>
+        </FollowingBody>
       )}
     </div>
   )

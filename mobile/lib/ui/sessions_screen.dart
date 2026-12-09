@@ -10,6 +10,7 @@ import '../theme.dart';
 import 'chat_screen.dart';
 import 'knowledge_screen.dart';
 import 'pairing_screen.dart';
+import 'toast.dart';
 import 'widgets/denia_logo.dart';
 import 'widgets/input_surface.dart';
 import 'widgets/project_creator_sheet.dart';
@@ -579,8 +580,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     setState(() => _creating = false);
     if (session == null) {
       final message = widget.app.lastError ?? '新建会话失败';
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
+      showToast(context, message, error: true);
       return;
     }
     await _openChat(context, session);
@@ -636,8 +636,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     if (action == 'copy') {
       await Clipboard.setData(ClipboardData(text: session.id));
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('会话 ID 已复制')));
+        showToast(context, '会话 ID 已复制');
       }
       return;
     }
@@ -645,9 +644,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
       final ok = await widget.app.deleteSession(session.id);
       if (!context.mounted) return;
       if (!ok) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(widget.app.lastError ?? '删除失败')));
+        showToast(context, widget.app.lastError ?? '删除失败', error: true);
       }
     }
   }

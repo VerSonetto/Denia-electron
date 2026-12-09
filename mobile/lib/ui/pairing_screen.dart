@@ -7,6 +7,7 @@ import '../models/server.dart';
 import '../state/app_controller.dart';
 import '../theme.dart';
 import 'scanner_screen.dart';
+import 'toast.dart';
 import 'widgets/denia_logo.dart';
 import 'widgets/input_surface.dart';
 
@@ -96,10 +97,9 @@ class _PairingScreenState extends State<PairingScreen> {
         if (widget.embedded) {
           Navigator.of(context).pop();
         } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('已连接到「${widget.app.activeServer?.label ?? '桌面端'}」'),
-            ),
+          showToast(
+            context,
+            '已连接到「${widget.app.activeServer?.label ?? '桌面端'}」',
           );
         }
       } else {

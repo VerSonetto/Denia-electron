@@ -512,35 +512,119 @@
   color: var(--label-caption);
 }
 
-/* 优化进行中:输入框银光呼吸,锁定编辑状态。卡片没有边框,银光直接叠在
-   常态阴影之上(末项仍是 --composer-shadow,底色与极淡轮廓不丢)。 */
-.prompt-panel.optimizing {
-  box-shadow:
-    0 0 0 1px rgba(210, 220, 255, 0.18),
-    0 0 22px rgba(200, 215, 255, 0.22),
-    var(--composer-shadow);
-  animation: optimize-glow 1.6s ease-in-out infinite;
+/* 优化进行中:卡片不发光、文字不加光晕 —— 边缘呼吸光会和外层对话的滚动/
+ * 悬浮层抢注意力,而 text-shadow 会让 15px 正文发糊。
+ *
+ * 这里把"正在优化"画成**文字区下缘的一支笔在重写这段字**:
+ *   - 一条几乎看不见的基线(=正在被改写的那一行);
+ *   - 一段带亮头的笔迹从左往右写过去,笔头最亮、笔尾淡出;
+ *   - 笔迹头部一枚 10px 高的细游标(=笔尖),压在正文的下内边距里,
+ *     不进文字行,也绝不改排版高度。
+ * 写完在画面外停一拍再重来,循环处没有硬跳。两层共用同一条 @keyframes,
+ * 笔尖与笔头的位置天然对齐。
+ *
+ * 为什么是"写"而不是"转":优化期间输入框只读,读者需要的是"系统正在这段
+ * 文字上改写"这条因果;纯粹的加载感由工具条上已有的旋转图标负责。
+ * 运动只有水平位移、幅度小、无闪烁,且不改变文字布局。
+ *
+ * 为什么挂在 .prompt-bar 而不是 .prompt-editor:
+ *   - .prompt-editor 是 contentEditable,往它身上加伪元素会进入编辑器的
+ *     命中/选择范围,点选与光标定位都可能被这层装饰干扰;
+ *   - .prompt-editor 带 overflow: hidden(responsive.css),抬到正文下
+ *     内边距里的笔尖会被直接裁掉,线也只能贴在文字顶边。
+ * .prompt-bar 是 flex 列里紧贴正文下方的兄弟节点,自身 position: relative、
+ * 祖先 .prompt-panel 是 overflow: visible —— 线落在两者的交界处,笔尖向上
+ * 伸进正文下内边距,全程不被裁切,也不覆盖任何一行字。
+ */
+.prompt-panel.optimizing .prompt-bar::before,
+.prompt-panel.optimizing .prompt-bar::after {
+  content: '';
+  position: absolute;
+  left: var(--composer-inset);
+  right: var(--composer-inset);
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-size: 100% 1px, 18% 1px;
+  background-position: 0 0, -22% 0;
+  animation: optimize-rewrite-sweep 6s linear infinite;
 }
 
+/* 笔迹层:基线 + 带亮头的细线。两端透明,循环重启看不出接缝。 */
+.prompt-panel.optimizing .prompt-bar::before {
+  top: 0;
+  height: 1px;
+  background-image:
+    linear-gradient(90deg, transparent, var(--border-l1) 10%, var(--border-l1) 90%, transparent),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--label-primary) 13%, transparent) 24%,
+      color-mix(in srgb, var(--label-primary) 38%, transparent) 76%,
+      color-mix(in srgb, var(--label-primary) 56%, transparent) 93%,
+      transparent 100%
+    );
+}
+
+/* 笔尖层:只在笔迹头部(93%~94% 处)画一枚 1px 宽、10px 高的竖游标,
+   其余区域全透明。第一层是透明占位:两层共用同一组 background-position,
+   笔尖与笔迹头部天然对齐。向上抬 9px 落进正文下内边距,不进文字行。 */
+.prompt-panel.optimizing .prompt-bar::after {
+  top: -9px;
+  height: 10px;
+  background-size: 100% 10px, 18% 10px;
+  background-image:
+    linear-gradient(transparent, transparent),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      transparent 92.5%,
+      color-mix(in srgb, var(--label-primary) 42%, transparent) 93%,
+      color-mix(in srgb, var(--label-primary) 42%, transparent) 94%,
+      transparent 94.5%,
+      transparent 100%
+    );
+}
+
+/* 0→78% 是"写过去",之后笔迹与笔尖都停在画面外(102% 处),读者看到
+   的是一次约 4.7s 的缓慢重写 + 一拍停顿。两层同一条曲线,循环处无跳变。
+   只动 background-position:不碰 width/height/top/left,不触发重排。 */
+@keyframes optimize-rewrite-sweep {
+  0% {
+    background-position: 0 0, -22% 0;
+  }
+  78%,
+  100% {
+    background-position: 0 0, 102% 0;
+  }
+}
+
+/* 优化期间只读:文字退到次级前景(对比度仍有 7:1 以上),光标给等待态,
+   原文保持完全可读 —— 锁的是编辑能力,不是内容。 */
 .prompt-panel.optimizing .prompt-editor {
   color: var(--label-secondary);
   cursor: wait;
-  text-shadow: 0 0 14px rgba(210, 225, 255, 0.35);
 }
 
-@keyframes optimize-glow {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px rgba(210, 220, 255, 0.16),
-      0 0 16px rgba(200, 215, 255, 0.16),
-      var(--composer-shadow);
+/* 降低动态偏好:笔尖收起,只留一条静态的细线 + 中段一层极淡的亮色渐变。
+   状态仍可读(线 + 工具条上的旋转图标 + 按钮 aria-label「优化中」),
+   但没有任何位移。 */
+@media (prefers-reduced-motion: reduce) {
+  .prompt-panel.optimizing .prompt-bar::before {
+    animation: none;
+    background-image:
+      linear-gradient(90deg, transparent, var(--border-l2) 8%, var(--border-l2) 92%, transparent),
+      linear-gradient(
+        90deg,
+        transparent,
+        color-mix(in srgb, var(--label-primary) 24%, transparent),
+        transparent
+      );
+    background-size: 100% 1px, 100% 1px;
+    background-position: 0 0, 0 0;
   }
-  50% {
-    box-shadow:
-      0 0 0 1px rgba(210, 220, 255, 0.3),
-      0 0 34px rgba(200, 215, 255, 0.32),
-      var(--composer-shadow);
+
+  .prompt-panel.optimizing .prompt-bar::after {
+    display: none;
   }
 }
 

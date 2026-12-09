@@ -23,6 +23,7 @@ import { visibleInjections } from '../agent/history.ts'
 import { buildRuntimeContext, DEFAULT_PERSONA } from '../agent/system-prompt.ts'
 import { presetForSession } from '../agent/presets.ts'
 import type { PromptExtraSection, SubagentPromptContext } from '../agent/system-prompt.ts'
+import { loadRichRendering, VISUAL_UI_SECTION } from '../agent/rich-rendering.ts'
 import type { SessionServices } from '../agent/loop.ts'
 import type { ToolContext } from '../tools/types.ts'
 import type { Tool } from '../tools/types.ts'
@@ -35,7 +36,7 @@ import { GoalReadTool } from '../tools/goal.ts'
 import type { GoalRuntime } from '../goal/runtime.ts'
 import { formatGoalStateForModel } from '../goal/prompts.ts'
 import type { JobManager } from '../jobs/manager.ts'
-import { legacyChildTools } from '../subagents/types.ts'
+import { childExecutionDenial, legacyChildTools, planChildToolAllowed } from '../subagents/types.ts'
 import type { SubagentRuntime } from '../subagents/runtime.ts'
 import type { SessionStore } from '../session/store.ts'
 import type { FileHistoryStore } from '../session/file-history.ts'
@@ -181,6 +182,11 @@ export class HostServices implements SessionServices {
     return granted === null || granted.has(name)
   }
 
+  /** A plan child gets the fixed read-only host capabilities only. */
+  private planChildAllowed(header: SessionHeader, name: string): boolean {
+    return header.subagent?.mode !== 'plan' || planChildToolAllowed(name)
+  }
+
   extraSchemas(sessionId: string, header: SessionHeader, state: PermissionState): ToolSchema[] {
     void sessionId
     const out: ToolSchema[] = []
@@ -206,7 +212,8 @@ export class HostServices implements SessionServices {
       out.push(this.goalReadTool.schema)
     }
     if (this.knowledge && this.knowledge.scopeOf(sessionId).length > 0) {
-      out.push(KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_READ_TOOL)
+      if (this.planChildAllowed(header, KNOWLEDGE_SEARCH_TOOL.name)) out.push(KNOWLEDGE_SEARCH_TOOL)
+      if (this.planChildAllowed(header, KNOWLEDGE_READ_TOOL.name)) out.push(KNOWLEDGE_READ_TOOL)
     }
     void state
     return out
@@ -307,6 +314,9 @@ export class HostServices implements SessionServices {
     }
     const mcp = this.mcpDiscipline()
     if (mcp) sections.push({ name: 'mcp', text: mcp })
+    if (!header.subagent && loadRichRendering(this.home).visualUi) {
+      sections.push({ name: 'visual-ui', text: VISUAL_UI_SECTION })
+    }
     return sections
   }
 
@@ -429,6 +439,16 @@ export class HostServices implements SessionServices {
 
   context(sessionId: string): SubagentPromptContext | null {
     return this.subagents.contextOf(sessionId)
+  }
+
+  /**
+   * Execution-side authorization: the child's persisted grant is the truth,
+   * not the schema the model happened to see. Ordinary sessions are unaffected.
+   */
+  authorizeCall(sessionId: string, toolName: string): string | null {
+    const descriptor = this.store.header(sessionId)?.subagent
+    if (!descriptor) return null
+    return childExecutionDenial(descriptor, toolName)
   }
 
   /**

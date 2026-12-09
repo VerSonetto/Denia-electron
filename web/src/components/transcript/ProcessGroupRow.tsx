@@ -15,6 +15,7 @@ import {
   IconToolKnowledge,
   IconWrite,
 } from '../icons'
+import { FollowingBody } from './FollowingBody'
 import { NodeView } from './NodeView'
 
 type ProcessActivity =
@@ -63,6 +64,7 @@ function activityOf(name: string): ProcessActivity {
   if (name === 'edit') return 'edit'
   if (
     name === 'spawn_agent' ||
+    name === 'spawn_plan_agent' ||
     name === 'fork_agent' ||
     name === 'send_message' ||
     name === 'list_agents' ||
@@ -114,7 +116,7 @@ function argumentDetail(name: string, args: string): string {
       ? ['command', 'cmd']
       : name === 'grep' || name === 'glob'
         ? ['pattern', 'path']
-        : name === 'spawn_agent' || name === 'fork_agent'
+        : name === 'spawn_agent' || name === 'spawn_plan_agent' || name === 'fork_agent'
           ? ['description', 'prompt', 'name']
           : ['path', 'file_path', 'description', 'query']
   for (const key of keys) {
@@ -195,11 +197,18 @@ export function ProcessGroup({ row }: { row: ProcessGroupRow }) {
         )}
       </button>
       {open && (
-        <div className="process-body work-process-body">
+        /* 运行中展开 = 想看此刻在干什么:内容会持续长高,框内吸底跟随;
+           结束后手动展开历史 = 从头读,不对齐到底。运行状态由 row.running
+           给出(仍在执行的工具 / 仍在流式的思考 / 未结束轮次的尾组)。 */
+        <FollowingBody
+          className="process-body work-process-body"
+          active={row.running}
+          alignOnAttach={row.running}
+        >
           {row.nodes.map((node) => (
             <NodeView key={transcriptNodeKey(node)} node={node} />
           ))}
-        </div>
+        </FollowingBody>
       )}
     </div>
   )

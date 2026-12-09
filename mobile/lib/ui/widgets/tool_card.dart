@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/format.dart';
 import '../../models/transcript.dart';
 import '../../theme.dart';
+import '../toast.dart';
 
 /// Quiet inline trace row for a single tool execution (`conversation.css`).
 class ToolCard extends StatefulWidget {
@@ -214,8 +215,7 @@ class _ToolDetail extends StatelessWidget {
                     onTap: () async {
                       await Clipboard.setData(ClipboardData(text: output));
                       if (!context.mounted) return;
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(const SnackBar(content: Text('输出已复制')));
+                      showToast(context, '输出已复制');
                     },
                     child: Padding(
                       padding: const EdgeInsets.all(4),

@@ -14,6 +14,8 @@ import type {
   ToolCapability,
 } from './types.ts'
 import {
+  PLAN_HOST_CAPABILITY_TOOLS,
+  PLAN_READ_ONLY_TOOLS,
   SUBAGENT_CODES,
   ceilingDeniedTool,
   childHardDenied,
@@ -21,6 +23,7 @@ import {
   effectivePermissionMode,
   legacyChildTools,
   parseQualifiedId,
+  planChildToolAllowed,
   toolCapability,
   validateProfile,
 } from './types.ts'
@@ -94,6 +97,71 @@ export function modeOfPermission(state: PermissionState): PermissionMode {
   if (state.sandbox === 'read-only') return 'read-only'
   if (state.sandbox === 'danger-full-access') return 'full'
   return 'auto-edit'
+}
+
+/** Built-in role of a plan-mode research child; not an editable profile. */
+export const PLAN_RESEARCH_INSTRUCTIONS = [
+  '先建立事实：用检索与阅读定位实现、调用链与影响范围，给出文件路径与关键行。',
+  '只读调研：不修改文件，不运行命令，不访问浏览器或外部工具；需要执行时把建议交回父代理。',
+  '只报告有证据的结论，明确标注未知项与推测；一次性执行，结束时只汇报一次。',
+].join('\n')
+
+const PLAN_SPAWN_ARGS = new Set(['prompt', 'description'])
+
+/**
+ * Resolve the dedicated plan-mode delegation. It has no configurable surface:
+ * unknown or widening arguments fail instead of falling back to `spawn_agent`,
+ * the grant is fixed read-only, and the model always follows the parent.
+ */
+export function planDispatch(
+  raw: Record<string, unknown>,
+  parent: Omit<ParentContext, 'mode'>,
+): ResolvedDispatch {
+  const extra = Object.keys(raw).filter((key) => raw[key] !== undefined && !PLAN_SPAWN_ARGS.has(key))
+  if (extra.length > 0) {
+    throw new ProfileError(
+      SUBAGENT_CODES.planArgsForbidden,
+      `spawn_plan_agent 只接受 prompt 与可选 description；这些参数不允许：${extra.join('、')}。计划模式只能派遣固定只读的调研子代理。`,
+    )
+  }
+  const prompt = raw.prompt
+  if (typeof prompt !== 'string' || prompt.trim() === '') {
+    throw new ProfileError(SUBAGENT_CODES.profileInvalid, '派遣参数 prompt 不能为空', 'prompt')
+  }
+  const grant = new Set(
+    parentGrant(parent.registered, parent.presetTools, 'read-only', parent.presetFeatures),
+  )
+  const description = typeof raw.description === 'string' ? raw.description.trim() : ''
+  // Host capability tools (knowledge, trace, parent messaging) have no registry
+  // grant entry; the fixed plan allowlist authorizes them. Parent messaging is
+  // the one that also depends on the subagent feature switch, so it follows the
+  // parent grant instead of being granted unconditionally.
+  const hostCapability = (name: string): boolean => {
+    if (!PLAN_HOST_CAPABILITY_TOOLS.includes(name)) return false
+    return name === 'send_message' ? grant.has(name) : true
+  }
+  const tools = PLAN_READ_ONLY_TOOLS.filter(
+    (name) => planChildToolAllowed(name) && (hostCapability(name) || grant.has(name)),
+  ).sort()
+  return {
+    qualifiedId: 'builtin:plan-explore',
+    source: 'builtin',
+    revision: 0,
+    inline: false,
+    fork: false,
+    name: '计划调研',
+    description: description || '计划模式只读调研',
+    instructions: PLAN_RESEARCH_INSTRUCTIONS,
+    tools,
+    selection: parent.selection,
+    modelOrigin: 'parent',
+    permissionCeiling: 'read-only',
+  }
+}
+
+/** Intersect a resolved grant with the fixed plan child allowlist. */
+export function planToolGrant(tools: readonly string[]): string[] {
+  return dedup(tools.filter((name) => planChildToolAllowed(name))).sort()
 }
 
 export function validateDelegateArgs(args: DelegateArgs): void {

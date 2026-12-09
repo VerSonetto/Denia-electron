@@ -19,6 +19,8 @@ export const NodeView = memo(function NodeView({
   onFork,
   onLoopContinue,
   showActions = false,
+  onUiPrompt,
+  onUiChoose,
 }: {
   node: TranscriptNode
   /** 会话头 cwd:收尾产物行里相对路径的锚点。 */
@@ -31,6 +33,10 @@ export const NodeView = memo(function NodeView({
   onLoopContinue?: () => void
   /** 已结束轮次的最后一条助手消息:显示复制/分支图标簇。 */
   showActions?: boolean
+  /** 可视化界面的动作写回输入框。 */
+  onUiPrompt?: (text: string) => void
+  /** 可视化界面的选项被选中。 */
+  onUiChoose?: (value: string) => void
 }) {
   switch (node.kind) {
     case 'user':
@@ -66,7 +72,15 @@ export const NodeView = memo(function NodeView({
     case 'system-prompt':
       return <SystemPromptRow text={node.text} />
     case 'assistant':
-      return <AssistantNode node={node} showActions={showActions} onFork={onFork} />
+      return (
+        <AssistantNode
+          node={node}
+          showActions={showActions}
+          {...(onFork ? { onFork } : {})}
+          {...(onUiPrompt ? { onUiPrompt } : {})}
+          {...(onUiChoose ? { onUiChoose } : {})}
+        />
+      )
     case 'turn-start':
       // Boundary marker; only carries the turn's start time.
       return null

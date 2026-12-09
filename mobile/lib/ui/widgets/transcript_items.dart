@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/session.dart';
 import '../../models/transcript.dart';
 import '../../theme.dart';
+import '../toast.dart';
 import 'denia_logo.dart';
 import 'stream_blocks.dart';
 
@@ -389,8 +390,7 @@ class _AssistantActions extends StatelessWidget {
   Future<void> _copy(BuildContext context) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('回答已复制')));
+    showToast(context, '回答已复制');
   }
 
   @override

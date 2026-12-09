@@ -35,6 +35,12 @@ import {
   setConversationFoldMode,
   type ConversationFoldMode,
 } from '../features/conversation/foldMode'
+import {
+  DEFAULT_RICH_RENDERING,
+  normalizeRichRendering,
+  setRichRendering,
+  type RichRenderingSettings,
+} from '../features/conversation/richRendering'
 import { SETTINGS_TABS, type SettingsTab } from '../settingsRoute'
 import UsagePage from './UsagePage'
 
@@ -250,6 +256,9 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
   const [queueDefaultAction, setQueueDefaultActionState] = useState<QueueDefaultAction>('ask')
   const [conversationFoldMode, setConversationFoldModeState] =
     useState<ConversationFoldMode>('standard')
+  const [richRendering, setRichRenderingState] = useState<RichRenderingSettings>(
+    DEFAULT_RICH_RENDERING,
+  )
   const [compactionPercent, setCompactionPercent] = useState('90')
   const [savedCompactionPercent, setSavedCompactionPercent] = useState('90')
   const [compactionKeepTokens, setCompactionKeepTokens] = useState('20000')
@@ -306,6 +315,7 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
         setConversationFoldModeState(
           normalizeConversationFoldMode(console.value.conversationFoldMode),
         )
+        setRichRenderingState(normalizeRichRendering(console.value.richRendering))
         const percent = String(compactionPercentOf(console.value.compaction))
         setCompactionPercent(percent)
         setSavedCompactionPercent(percent)
@@ -417,6 +427,14 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
     setConversationFoldModeState(next)
     setConversationFoldMode(next)
     void saveGeneral({ conversationFoldMode: next }, t('conversationFoldSaved'))
+  }
+
+  /** 模型生成界面:开关即保存,并让已渲染的消息立刻按新值重算。 */
+  const changeRichRendering = (patch: Partial<RichRenderingSettings>): void => {
+    const next = { ...richRendering, ...patch }
+    setRichRenderingState(next)
+    setRichRendering(next)
+    void saveGeneral({ richRendering: next }, t('richRenderingSaved'))
   }
 
   /** 最近历史保留预算:压缩时最多原样保留多少 token。 */
@@ -669,6 +687,46 @@ export function SettingsPage({ tab, notify, onBack, onOpenVersion, onTabChange }
                           onChange={changeConversationFoldMode}
                           disabled={saving}
                         />
+                      </div>
+                    </div>
+
+                    <div className="setm-general-row">
+                      <div className="setm-general-copy">
+                        <div className="setm-general-title">{t('richRenderingSvg')}</div>
+                        <p className="setm-general-hint">{t('richRenderingSvgHint')}</p>
+                      </div>
+                      <div className="setm-general-control">
+                        <label className="setm-pet-switch">
+                          <input
+                            type="checkbox"
+                            checked={richRendering.svg}
+                            disabled={saving}
+                            aria-label={t('richRenderingSvg')}
+                            onChange={(event) => changeRichRendering({ svg: event.target.checked })}
+                          />
+                          <span className="setm-pet-switch-track" aria-hidden="true" />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="setm-general-row">
+                      <div className="setm-general-copy">
+                        <div className="setm-general-title">{t('richRenderingVisualUi')}</div>
+                        <p className="setm-general-hint">{t('richRenderingVisualUiHint')}</p>
+                      </div>
+                      <div className="setm-general-control">
+                        <label className="setm-pet-switch">
+                          <input
+                            type="checkbox"
+                            checked={richRendering.visualUi}
+                            disabled={saving}
+                            aria-label={t('richRenderingVisualUi')}
+                            onChange={(event) =>
+                              changeRichRendering({ visualUi: event.target.checked })
+                            }
+                          />
+                          <span className="setm-pet-switch-track" aria-hidden="true" />
+                        </label>
                       </div>
                     </div>
 

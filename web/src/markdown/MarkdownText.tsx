@@ -21,7 +21,7 @@ import {
   wrapBlockChildren,
 } from './render'
 import type {
-  MarkdownImageResolver, MarkdownLabels, MarkdownRenderContext, ReferenceTargets,
+  MarkdownImageResolver, MarkdownLabels, MarkdownRenderContext, MarkdownFeatureFlags, ReferenceTargets,
 } from './render'
 import { useParagraphReveal } from './paragraphReveal'
 import 'katex/dist/katex.min.css'
@@ -33,6 +33,9 @@ function renderSettled(
   text: string,
   labels: MarkdownLabels,
   resolveImageUrl?: MarkdownImageResolver,
+  features?: MarkdownFeatureFlags,
+  onUiPrompt?: (text: string) => void,
+  onUiChoose?: (value: string) => void,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
@@ -41,6 +44,9 @@ function renderSettled(
     streaming: false,
     labels,
     ...(resolveImageUrl ? { resolveImageUrl } : {}),
+    ...(features ? { features } : {}),
+    ...(onUiPrompt ? { onUiPrompt } : {}),
+    ...(onUiChoose ? { onUiChoose } : {}),
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
@@ -79,7 +85,24 @@ class StreamingRenderer {
   constructor(
     private readonly labels: MarkdownLabels,
     private readonly resolveImageUrl?: MarkdownImageResolver,
+    private readonly features?: MarkdownFeatureFlags,
   ) {}
+
+  /**
+   * Streaming 期间固定 `streaming: true` 的上下文:SVG 与可视化界面只在
+   * 定稿后渲染,所以这里不需要 UI 回调。
+   */
+  private contextOf(footnoteOrder: string[], footnoteCounts: Map<string, number>, targets: ReferenceTargets): MarkdownRenderContext {
+    return {
+      streaming: true,
+      labels: this.labels,
+      ...(this.resolveImageUrl ? { resolveImageUrl: this.resolveImageUrl } : {}),
+      ...(this.features ? { features: this.features } : {}),
+      targets,
+      footnoteOrder,
+      footnoteCounts,
+    }
+  }
 
   /**
    * Render the current accumulated text. Idempotent per text value, so React
@@ -109,14 +132,11 @@ class StreamingRenderer {
     }
     collectReferenceTargets(tail.map(block => block.node), frameTargets)
     if (newlyFrozen.length > 0) {
-      const frozenContext: MarkdownRenderContext = {
-        streaming: true,
-        labels: this.labels,
-        ...(this.resolveImageUrl ? { resolveImageUrl: this.resolveImageUrl } : {}),
-        targets: frameTargets,
-        footnoteOrder: this.frozenFootnoteOrder,
-        footnoteCounts: this.frozenFootnoteCounts,
-      }
+      const frozenContext = this.contextOf(
+        this.frozenFootnoteOrder,
+        this.frozenFootnoteCounts,
+        frameTargets,
+      )
       // Separator newlines are cached alongside the elements so the
       // assembled children match the settled pipeline's block wrapping.
       const batch = [...this.frozenElements]
@@ -127,14 +147,11 @@ class StreamingRenderer {
       this.frozenElements = batch
       this.frozenCount = frozen.length
     }
-    const tailContext: MarkdownRenderContext = {
-      streaming: true,
-      labels: this.labels,
-      ...(this.resolveImageUrl ? { resolveImageUrl: this.resolveImageUrl } : {}),
-      targets: frameTargets,
-      footnoteOrder: [...this.frozenFootnoteOrder],
-      footnoteCounts: new Map(this.frozenFootnoteCounts),
-    }
+    const tailContext = this.contextOf(
+      [...this.frozenFootnoteOrder],
+      new Map(this.frozenFootnoteCounts),
+      frameTargets,
+    )
     const children = [...this.frozenElements]
     for (const element of renderBlocks(tail, tailContext)) {
       if (children.length > 0) children.push('\n')
@@ -166,6 +183,9 @@ export const MarkdownText = memo(function MarkdownText({
   streaming = false,
   labels,
   resolveImageUrl,
+  features,
+  onUiPrompt,
+  onUiChoose,
 }: {
   text: string
   streaming?: boolean
@@ -175,6 +195,12 @@ export const MarkdownText = memo(function MarkdownText({
    * Conversation callers omit it, keeping remote-only image behavior.
    */
   resolveImageUrl?: MarkdownImageResolver
+  /** 展示能力开关;缺省全开。 */
+  features?: MarkdownFeatureFlags
+  /** 可视化界面的动作写回输入框;缺省时按钮禁用。 */
+  onUiPrompt?: (text: string) => void
+  /** 可视化界面的选项被选中。 */
+  onUiChoose?: (value: string) => void
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
   const repairRef = useRef<HeadingRepair | null>(null)
@@ -186,12 +212,22 @@ export const MarkdownText = memo(function MarkdownText({
   const reveal = useParagraphReveal(text, streaming)
   const displayText = reveal.text
   const live = streaming || !reveal.done
+  // 能力开关以值参与缓存失效:切换设置后已渲染的消息必须重算,而不是沿用
+  // 上一份(可能渲染成代码块的)元素树。
+  const featuresKey = `${features?.svg === false ? '0' : '1'}${features?.visualUi === true ? '0' : '1'}`
   const children = useMemo(() => {
     if (!live) {
       streamRef.current = null
       repairRef.current = null
       // 定稿走全量修复:模型漏写的标题分隔空格与黏连的表格在这一遍统一还原。
-      return renderSettled(repairMalformedHeadings(text), labels, resolveImageUrl)
+      return renderSettled(
+        repairMalformedHeadings(text),
+        labels,
+        resolveImageUrl,
+        features,
+        onUiPrompt,
+        onUiChoose,
+      )
     }
     if (
       streamRef.current === null ||
@@ -199,7 +235,7 @@ export const MarkdownText = memo(function MarkdownText({
       streamLabelsRef.current !== labels ||
       streamResolverRef.current !== resolveImageUrl
     ) {
-      streamRef.current = new StreamingRenderer(labels, resolveImageUrl)
+      streamRef.current = new StreamingRenderer(labels, resolveImageUrl, features)
       repairRef.current = new HeadingRepair()
       streamLabelsRef.current = labels
       streamResolverRef.current = resolveImageUrl
@@ -207,7 +243,8 @@ export const MarkdownText = memo(function MarkdownText({
     // 修复后的文本不是原文的逐字前缀(拆分黏连会插入换行),增量解析器会因此
     // 重置冻结前缀。这是刻意取舍:拆分依赖后到的信息,只追加的方案做不到。
     return streamRef.current.render(repairRef.current.repair(displayText))
-  }, [displayText, live, labels, resolveImageUrl])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- features 以 featuresKey 参与
+  }, [displayText, live, labels, resolveImageUrl, featuresKey, onUiPrompt, onUiChoose])
   useLayoutEffect(() => {
     const container = containerRef.current
     if (!container) return

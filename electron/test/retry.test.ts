@@ -55,8 +55,6 @@ async function startHarness(
     () => config,
     {
       maxSteps: 4,
-      silentNudgeAfterSteps: 999,
-      todoNudgeAfterSteps: 999,
       llmRetryBaseMs: 0,
       llmRetryMaxMs: 0,
       ...settings,

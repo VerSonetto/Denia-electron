@@ -11,7 +11,7 @@ import type {
   AppConfig,
   ProviderConfig,
 } from '../config.ts'
-import { findProvider, resolveDefault } from '../config.ts'
+import { findProvider, resolveApiKeys, resolveDefault } from '../config.ts'
 import { excludedPresetTools, presetForSession } from './presets.ts'
 import type { ApprovalGrants, PermissionState } from '../core/permission.ts'
 import { ExecPolicy } from '../core/exec-policy.ts'
@@ -35,6 +35,7 @@ import type {
 } from '../core/wire.ts'
 import { errorMessage, truncateChars } from '../core/util.ts'
 import { streamFor } from '../llm/index.ts'
+import { LlmRequestError } from '../llm/types.ts'
 import { resolveModelCapabilities, type ImageFamily } from '../llm/capabilities.ts'
 import { lastSelectionOf, type SessionStore } from '../session/store.ts'
 import { loadCompactionPayload } from '../session/compaction-payload.ts'
@@ -70,17 +71,12 @@ import {
 } from './loop-guard.ts'
 import { CacheWarmer } from './cache-warm.ts'
 import { compactSession } from './compact.ts'
+import { DEFAULT_MAX_TOKEN_CONTINUES, MAX_TOKENS_NUDGE, MAX_TOKENS_NUDGE_CHANNEL } from './nudges.ts'
 import {
-  DEFAULT_MAX_TOKEN_CONTINUES,
-  DEFAULT_SILENT_NUDGE_AFTER_STEPS,
-  DEFAULT_TODO_NUDGE_AFTER_STEPS,
-  MAX_TOKENS_NUDGE,
-  MAX_TOKENS_NUDGE_CHANNEL,
-  SILENT_NUDGE,
-  SILENT_NUDGE_CHANNEL,
-  TODO_NUDGE,
-  TODO_NUDGE_CHANNEL,
-} from './nudges.ts'
+  TOOL_ARGUMENTS_REPAIRED_CHANNEL,
+  TOOL_ARGUMENTS_REPAIRED_NOTICE,
+  repairToolArguments,
+} from './tool-repair.ts'
 import { loadConsoleCacheSettings } from './console-settings.ts'
 import { isContextOverflowError } from './stream-errors.ts'
 import {
@@ -183,6 +179,8 @@ export interface SessionServices {
   historyFor?(sessionId: string, events: Envelope[]): Envelope[]
   /** Active preset, used to keep schema and execution grants identical. */
   presetFor?(sessionId: string, header: SessionHeader): { tools?: string[]; features: import('./presets.ts').PresetFeatures }
+  /** Execution-side authorization for a child session's persisted grant; null = allowed. */
+  authorizeCall?(sessionId: string, toolName: string): string | null
   /** Surface an unrecoverable legacy child to its parent. */
   notifyParent?(sessionId: string, message: string): void
 }
@@ -190,10 +188,6 @@ export interface SessionServices {
 export interface DriverSettings {
   maxSteps: number
   maxParallel: number
-  /** Consecutive tool steps without model text before the silent-turn nudge. */
-  silentNudgeAfterSteps: number
-  /** Tool steps in one turn before the todo-list nudge. */
-  todoNudgeAfterSteps: number
   /** Bounded resumes after a `max-tokens` finish. */
   maxTokenContinues: number
   /** Additional model-request attempts after a transient failure. */
@@ -239,6 +233,55 @@ function archivedCallNote(call: ToolCallRef): string {
     target = ''
   }
   return `[工具调用归档] ${target || '写入'} 已成功写入;调用参数与结果因体积过大已移出上下文,文件内容以磁盘为准,需要时用 read_file 回读。`
+}
+
+/** 密钥不可用(认证/权限/配额)的状态码;这类失败换一把 key 才有意义。 */
+const KEY_REJECTED_STATUS = new Set([401, 403, 429])
+
+/**
+ * 为一次请求选出该用的 provider 副本。
+ *
+ * 适配器只接收一个 `ProviderConfig`,所以"用哪把 key"通过替换 `apiKey` 表达:
+ * `apiKey` 的优先级高于 `keys` 与环境变量,于是适配器无需改动。多把 key 都
+ * 不可用(或没配)时原样返回,让调用方走无 key 的原有路径。
+ *
+ * @param keys - `resolveApiKeys` 的快照,顺序即尝试顺序。
+ * @param cursor - 本次使用第几把(越界时回落到第 0 把)。
+ */
+function withProviderKey(
+  provider: ProviderConfig,
+  keys: readonly string[],
+  cursor: number,
+): ProviderConfig {
+  if (keys.length === 0) return provider
+  const key = keys[cursor % keys.length]!
+  return { ...provider, apiKey: key }
+}
+
+/**
+ * 判断这次失败是否应该换下一把 key。
+ *
+ * 只对"这把密钥不行"的失败换 key:认证、权限、额度与配额。其它失败(网络、
+ * 上下文溢出、内容策略)换 key 无意义,继续走原来的重试/失败路径。
+ *
+ * @returns 下一把 key 的游标;不换 key 时返回 null。
+ */
+function nextKeyCursor(
+  error: unknown,
+  keys: readonly string[],
+  cursor: number,
+): number | null {
+  // 只有一把 key 时"换"没有意义,保留原来的重试语义。
+  if (keys.length < 2) return null
+  const status = error instanceof LlmRequestError ? error.status : undefined
+  if (status !== undefined && KEY_REJECTED_STATUS.has(status)) {
+    return cursor + 1 < keys.length ? cursor + 1 : null
+  }
+  const signal = error instanceof LlmRequestError ? `${error.code} ${error.message}` : String(error)
+  if (/invalid[\s_-]?api[\s_-]?key|invalid[\s_-]?key|unauthor|authentication|insufficient[\s_-]?quota|billing/i.test(signal)) {
+    return cursor + 1 < keys.length ? cursor + 1 : null
+  }
+  return null
 }
 
 interface CallExecution {
@@ -348,8 +391,6 @@ export class SessionDriver {
     this.settings = {
       maxSteps: settings?.maxSteps ?? MAX_STEPS,
       maxParallel: Math.max(1, settings?.maxParallel ?? MAX_PARALLEL),
-      silentNudgeAfterSteps: Math.max(1, settings?.silentNudgeAfterSteps ?? DEFAULT_SILENT_NUDGE_AFTER_STEPS),
-      todoNudgeAfterSteps: Math.max(1, settings?.todoNudgeAfterSteps ?? DEFAULT_TODO_NUDGE_AFTER_STEPS),
       maxTokenContinues: Math.max(0, settings?.maxTokenContinues ?? DEFAULT_MAX_TOKEN_CONTINUES),
       maxLlmRetries: Math.max(0, settings?.maxLlmRetries ?? DEFAULT_MAX_LLM_RETRIES),
       llmRetryBaseMs: Math.max(0, settings?.llmRetryBaseMs ?? DEFAULT_LLM_RETRY_BASE_MS),
@@ -789,7 +830,7 @@ export class SessionDriver {
     // The user's message is the rewind point, so it must precede `turn-start`:
     // truncating at that seq keeps no half-open turn behind, mirroring the
     // Rust event order.
-    const turnStart = append({ type: 'turn-start', turn })
+    append({ type: 'turn-start', turn })
     turnOpen = true
 
     // Fresh per-turn detector: a new turn always starts with a clean count.
@@ -807,12 +848,8 @@ export class SessionDriver {
     // threshold. Recovery gets one attempt per turn, separate from the
     // threshold pass, so a preflight miss does not strand the turn.
     let overflowRecoveryAttempted = false
-    // Nudge budgets: one silent/todo reminder per turn, a capped number of
-    // resumes after max-tokens. Count completed tool batches without visible
-    // text, not elapsed time, reasoning or individual parallel calls.
-    let silentToolSteps = 0
-    let silentNudged = false
-    let todoNudged = false
+    // A capped number of resumes after max-tokens keeps a cut-off answer
+    // finishable without letting a model that cannot finish loop forever.
     let maxTokenContinues = 0
 
     try {
@@ -978,7 +1015,6 @@ export class SessionDriver {
         let finishKind: string | undefined
         let firstTokenTime: number | undefined
         let llmAttempt = 0
-        let stepHasVisibleText = false
         // The request model is fixed for this step; selection may be swapped by
         // a tool mid-batch, but the context budget belongs to the request that
         // produced the calls.
@@ -988,6 +1024,13 @@ export class SessionDriver {
         // before any tool has run is safe to retry: the step is still open and
         // the next attempt rebuilds the assistant output from scratch. Each
         // attempt reuses the same frozen request; only the stream is replayed.
+        // 多 key 轮换:本步骤第 n 次尝试用第 n 把可用密钥。游标只在本步骤内
+        // 推进 —— 密钥失效是"这条路由/这个时刻"的事实,不应让后续步骤永久
+        // 跳过一把可能恢复的密钥;而认证失败(401/403)不重试同一把 key,
+        // 直接换下一把才有意义。
+        const providerKeys = resolveApiKeys(provider)
+        let keyCursor = 0
+
         for (;;) {
           llmAttempt += 1
           blocks = []
@@ -999,7 +1042,7 @@ export class SessionDriver {
           // A request in flight refreshes the cache itself; drop any timer armed
           // by the previous step so it cannot race this one.
           const request = {
-            provider,
+            provider: withProviderKey(provider, providerKeys, keyCursor),
             model: requestModel,
             // Cap the aggregate image payload before it becomes a request.
             messages: applyMediaBudget(messages).messages,
@@ -1029,10 +1072,6 @@ export class SessionDriver {
               if (chunk.type === 'block-end') blocks.push(chunk.block)
               else if (chunk.type === 'usage') usage = chunk.usage
               else if (chunk.type === 'finish') finishKind = chunk.reason.kind
-              else if (chunk.type === 'text-delta' && chunk.text !== '') {
-                silentToolSteps = 0
-                stepHasVisibleText = true
-              }
             }
           } catch (error) {
             streamError = error
@@ -1063,6 +1102,26 @@ export class SessionDriver {
               this.cacheWarmer.cancel(sessionId)
               continue stepLoop
             }
+          }
+
+          // 认证/配额类失败说明这把密钥本身不可用:换下一把再试,而不是用同一把
+          // 密钥退避重试。这一步必须在"不可重试"判定之前 —— 401/403 被判为永久
+          // 失败正是为了避免同一把密钥空转,但换一把是新证据,值得再试一次。
+          const keyRotation = controller.signal.aborted
+            ? null
+            : nextKeyCursor(streamError, providerKeys, keyCursor)
+          if (keyRotation !== null) {
+            keyCursor = keyRotation
+            append({
+              type: 'retry-attempt',
+              turn,
+              step,
+              attempt: llmAttempt,
+              code: retryFailureOf(streamError).code,
+              message: `密钥不可用,已切换到第 ${keyCursor + 1} 把(共 ${providerKeys.length} 把)`,
+              delay_ms: 0,
+            })
+            continue
           }
 
           if (
@@ -1110,6 +1169,20 @@ export class SessionDriver {
         const calls: ToolCallRef[] = blocks
           .filter((block): block is Extract<ContentBlock, { type: 'tool-call' }> => block.type === 'tool-call')
           .map((block) => ({ id: block.id, name: block.name, arguments: block.arguments }))
+
+        // 参数修复只在这里发生一次：之后的权限判定、审批预览、工具执行与
+        // tool-call 日志都读取修复后的参数。没有可校验 schema 的调用不修——
+        // 无法证明修复结果合格时，宁可让调用走原有失败路径。修复未通过
+        // schema 校验时同样保持原样，由 runOne 报原有的参数解析失败。
+        let repairedArguments = false
+        for (const call of calls) {
+          const parameters = schemas.find((entry) => entry.name === call.name)?.parameters
+          if (typeof parameters !== 'object' || parameters === null) continue
+          const repaired = repairToolArguments(call.arguments, parameters)
+          if (!repaired.ok || repaired.repairs.length === 0) continue
+          call.arguments = JSON.stringify(repaired.value)
+          repairedArguments = true
+        }
 
         if (calls.length === 0) {
           append({ type: 'step-end', turn, step })
@@ -1240,7 +1313,7 @@ export class SessionDriver {
         append({ type: 'step-end', turn, step })
         stepOpen = false
 
-        if (!stepHasVisibleText) silentToolSteps += 1
+        if (repairedArguments) this.announceArgumentsRepaired(sessionId)
 
         // Loop guard: one fingerprint per fully settled batch, observed only
         // after step-end. A user approval or permission change in this batch is
@@ -1291,36 +1364,6 @@ export class SessionDriver {
             }
           }
         }
-
-        // Runtime nudges sit after the loop guard so a diagnosed repetition
-        // wins when both apply. Fresh input from the user or another agent
-        // already gives the model something to answer; do not pile on.
-        const latest = this.store.read(sessionId)?.events ?? []
-        if (!hasNewInputSince(latest, requestContext?.seq ?? 0)) {
-          if (!silentNudged && silentToolSteps >= this.settings.silentNudgeAfterSteps) {
-            silentNudged = true
-            append({
-              type: 'user-message',
-              text: SILENT_NUDGE,
-              injected: true,
-              channel: SILENT_NUDGE_CHANNEL,
-            })
-          }
-          if (!todoNudged && step >= this.settings.todoNudgeAfterSteps) {
-            const tracked = latest.some(
-              (event) => event.type === 'todo-write' && event.seq > (turnStart?.seq ?? 0),
-            )
-            if (!tracked) {
-              todoNudged = true
-              append({
-                type: 'user-message',
-                text: TODO_NUDGE,
-                injected: true,
-                channel: TODO_NUDGE_CHANNEL,
-              })
-            }
-          }
-        }
       }
       closeTurn({
         kind: 'error',
@@ -1346,6 +1389,28 @@ export class SessionDriver {
         /* settlement must never mask the turn result */
       }
     }
+  }
+
+  /**
+   * 会话内第一次发生参数修复时注入一条 model-only 提示。
+   *
+   * 是否已注入以事件日志为准（不看进程内状态）：删掉会话变量也不影响重放
+   * 与重启后的判定。该通道不在 `BASELINE_CHANNELS` 里，所以提示是一次性的
+   * 历史消息，不会被后续同名注入折叠掉，也不改变现有注入的可见性规则。
+   */
+  private announceArgumentsRepaired(sessionId: string): void {
+    const events = this.store.read(sessionId)?.events ?? []
+    const alreadyNoticed = events.some(
+      (event) =>
+        event.type === 'user-message' && event.channel === TOOL_ARGUMENTS_REPAIRED_CHANNEL,
+    )
+    if (alreadyNoticed) return
+    this.store.append(sessionId, {
+      type: 'user-message',
+      text: TOOL_ARGUMENTS_REPAIRED_NOTICE,
+      injected: true,
+      channel: TOOL_ARGUMENTS_REPAIRED_CHANNEL,
+    })
   }
 
   /**
@@ -1639,6 +1704,17 @@ export class SessionDriver {
             break
           }
           const call = calls[next]!
+          // Execution-side authorization: a hidden tool is not a forbidden
+          // tool. The child's persisted grant decides, not the schema it saw.
+          const denied = this.services?.authorizeCall?.(ctx.sessionId, call.name)
+          if (denied) {
+            outputs[next] = toolError(denied)
+            notExecuted[next] = true
+            missing[next] = false
+            next += 1
+            started = true
+            continue
+          }
           const intercepted = this.services?.intercept?.(call, ctx.sessionId)
           if (intercepted) {
             outputs[next] = intercepted
@@ -1822,6 +1898,10 @@ export class SessionDriver {
     if (recheck.decision.kind === 'forbid') {
       return { output: toolError(`批准后重新判权被拒绝:${recheck.decision.reason}`), notExecuted: true }
     }
+    // A grant tightened while the approval was pending must win over the
+    // approval the model obtained before it changed.
+    const denied = this.services?.authorizeCall?.(ctx.sessionId, call.name)
+    if (denied) return { output: toolError(denied), notExecuted: true }
     return this.runOne(call, {
       ...ctx,
       permission: state,

@@ -53,7 +53,7 @@ import {
 } from '../config.ts'
 import { ExecPolicy } from '../core/exec-policy.ts'
 import { streamFor } from '../llm/index.ts'
-import type { SessionHeader } from '../core/wire.ts'
+import type { ModelSelection, SessionHeader } from '../core/wire.ts'
 import { errorMessage } from '../core/util.ts'
 import { UsageIndex } from '../session/usage.ts'
 import { SessionStore } from '../session/store.ts'
@@ -424,14 +424,34 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
   // One queue for both producers: a settled child and a finished background
   // job are the same kind of completion. The lifecycle persists them as
   // `agent-inbox` first and only promotes them at an action boundary.
+  // Set once the subagent runtime exists; the completion lifecycle is created
+  // first, but its wakes must obey the same plan-mode guard.
+  let blockedByParentPlan: (sessionId: string) => boolean = () => false
   const completions = new CompletionLifecycle({
     store,
-    startTurn: (sessionId) => driver.startTurn(sessionId, '', { continueOnly: true }),
+    startTurn: (sessionId) => {
+      // A restart must not resume an execution child whose parent is in plan
+      // mode. Pause it so the pending inbox cannot spin the wake loop.
+      if (blockedByParentPlan(sessionId)) {
+        completions.pause(sessionId)
+        return Promise.resolve()
+      }
+      return driver.startTurn(sessionId, '', { continueOnly: true })
+    },
     isRunning: (sessionId) => driver.isRunning(sessionId),
   })
-  const subagents = new SubagentRuntime(store, profiles, {
-    startTurn: (sessionId, prompt, turnOptions) =>
-      driver.startTurn(sessionId, prompt, turnOptions ?? {}),
+  let subagents: SubagentRuntime
+  subagents = new SubagentRuntime(store, profiles, {
+    startTurn: (sessionId: string, prompt: string, turnOptions?: { continueOnly?: boolean; selection?: ModelSelection }): Promise<void> => {
+      // A restart must not resume an execution child whose parent is in plan
+      // mode: its grant predates the switch and the plan forbids writes. Pause
+      // it so a pending inbox cannot spin the wake loop.
+      if (subagents.blockedByParentPlan(sessionId)) {
+        subagents.pauseSession(sessionId)
+        return Promise.resolve()
+      }
+      return driver.startTurn(sessionId, prompt, turnOptions ?? {})
+    },
     cancel: (sessionId) => driver.cancel(sessionId),
     isRunning: (sessionId) => driver.isRunning(sessionId),
     append: (sessionId, event) => store.append(sessionId, event),
@@ -494,6 +514,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       ...mcp.snapshot().toolNames(),
     ])].sort()
   subagents.setToolNames(describedToolNames)
+  blockedByParentPlan = (sessionId) => subagents.blockedByParentPlan(sessionId)
   // A settled child must not leave background processes behind: they belong to
   // the child's lifetime, and the notice lists what was cancelled.
   subagents.setJobCleaner((sessionId) => jobs.removeOwner(sessionId))

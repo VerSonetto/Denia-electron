@@ -9,6 +9,7 @@ import '../data/api_client.dart';
 import '../models/knowledge.dart';
 import '../state/app_controller.dart';
 import '../theme.dart';
+import 'toast.dart';
 import 'widgets/denia_logo.dart';
 
 /// Knowledge bases live on the desktop; the phone creates, imports and reads
@@ -398,12 +399,7 @@ class _KnowledgeScreenState extends State<KnowledgeScreen> {
 
   void _showMessage(String message, {bool error = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: error ? context.deniaDanger : null,
-      ),
-    );
+    showToast(context, message, error: error);
   }
 
   @override
@@ -1270,8 +1266,7 @@ class _KnowledgeDocumentPageState extends State<KnowledgeDocumentPage> {
       });
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(describeFailure(error))));
+        showToast(context, describeFailure(error), error: true);
       }
     } finally {
       if (mounted) setState(() => _sectionLoading = false);
@@ -1300,8 +1295,7 @@ class _KnowledgeDocumentPageState extends State<KnowledgeDocumentPage> {
       });
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(describeFailure(error))));
+        showToast(context, describeFailure(error), error: true);
       }
     } finally {
       if (mounted) setState(() => _sectionLoading = false);

@@ -69,6 +69,8 @@ test('simple questions need no plan; complex decisions use relevant evidence, no
   assert.match(text, /简单问题.*直接答.*不必规划/)
   assert.match(text, /只问判断.*不顺手修改/)
   assert.match(text, /复杂工作.*目标.*约束.*完成标准.*改变下一步.*未知/)
+  assert.match(text, /能区分它们的最小检查/)
+  assert.match(text, /沿用仍有效的结论/)
   assert.match(text, /独立.*读取.*同批.*依赖.*等结果返回/)
   assert.match(text, /失败.*调整假设或做法.*不原样重试/)
   assert.match(text, /与完成标准相关的证据验证.*测试或实际输出/)
@@ -85,14 +87,11 @@ test('permission, user confirmation and final-message delivery do not depend on 
   assert.match(text, /最后一条文字消息.*结论、依据和交付物.*失败.*原因与关键输出.*未验证.*其后不再调用工具/)
 })
 
-test('the fixed prefix stays below both measured pre-refactor token counts', () => {
-  // Default persona, same selection, no extras; count the prompt, not its tool schemas.
-  // Ceiling raised to 1.2x the pre-refactor counts to fit judging-criteria bullets:
-  // the fixed prefix may grow, but must never exceed what the router previously sent.
-  const cases: Array<[ToolSchema[], number]> = [[[], 1106], [BUILTIN, 1883]]
-  for (const [tools, baseline] of cases) {
+test('the fixed prefix stays within its model-facing token budget', () => {
+  // Default persona without extras or schema JSON. Previously 1308 / 1616 tokens.
+  const cases: Array<[ToolSchema[], number]> = [[[], 700], [BUILTIN, 1000]]
+  for (const [tools, limit] of cases) {
     const tokens = estimateTextTokens(prompt({ tools }))
-    const limit = Math.floor(baseline * 1.2)
     assert.ok(tokens <= limit, `${tools.length} tools: ${tokens} estimated tokens (limit ${limit})`)
   }
 })

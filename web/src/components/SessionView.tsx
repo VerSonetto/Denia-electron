@@ -87,6 +87,8 @@ export function SessionView({
   onLoopContinue,
   onGoalTouch,
   onLinkChange,
+  onUiPrompt,
+  onUiChoose,
 }: {
   id: string
   /** 内容视图:对话 transcript 或轨迹台账(共用同一事件流订阅)。 */
@@ -115,6 +117,10 @@ export function SessionView({
   onQuote?: (quote: TrajectoryQuote) => void
   /** 死循环提示行点「继续」:自动发送继续消息。 */
   onLoopContinue?: () => void
+  /** 可视化界面(denia-ui)的动作要写回输入框。 */
+  onUiPrompt?: (text: string) => void
+  /** 可视化界面(denia-ui)的选项被选中。 */
+  onUiChoose?: (value: string) => void
   /** 目标状态可能变化(goal 事件 / 轮次闭合 / 快照重建):父级刷新 GoalBar。 */
   onGoalTouch?: () => void
   /** 会话流链路健康(重连中/已恢复):父级在会话头部提示。 */
@@ -515,6 +521,8 @@ export function SessionView({
         onRewind={onRewind}
         onFork={onFork}
         onLoopContinue={onLoopContinue}
+        {...(onUiPrompt ? { onUiPrompt } : {})}
+        {...(onUiChoose ? { onUiChoose } : {})}
       />
     </div>
   )

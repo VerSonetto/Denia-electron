@@ -28,6 +28,7 @@ import {
 export function toolMeta(name: string): { title: string; icon: JSX.Element } {
   switch (name) {
     case 'spawn_agent': return { title: t('runtimeAgents'), icon: <IconAgentSpawn size={14} /> }
+    case 'spawn_plan_agent': return { title: t('runtimeAgents'), icon: <IconAgentSpawn size={14} /> }
     case 'fork_agent': return { title: t('runtimeAgents'), icon: <IconAgentFork size={14} /> }
     case 'send_message': return { title: t('runtimeMessage'), icon: <IconToolMessage size={14} /> }
     case 'interrupt_agent': return { title: t('runtimeInterrupt'), icon: <IconToolInterrupt size={14} /> }

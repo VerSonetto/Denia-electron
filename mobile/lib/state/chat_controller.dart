@@ -28,17 +28,57 @@ class ChatController extends ChangeNotifier {
     required VoidCallback onAuthLost,
     CatalogProvider? catalogProvider,
     bool initiallyRunning = false,
+    Duration linkGrace = const Duration(seconds: 6),
+    Duration sseProbe = const Duration(seconds: 12),
+    Duration watchdog = const Duration(seconds: 45),
+    Duration sseReprobeAfter = const Duration(seconds: 90),
+    List<Duration> backoff = const [
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+      Duration(seconds: 15),
+      Duration(seconds: 30),
+    ],
   }) : _summary = summary,
        _apiProvider = apiProvider,
        _onAuthLost = onAuthLost,
        _catalogProvider = catalogProvider,
-       _runningFallback = initiallyRunning;
+       _runningFallback = initiallyRunning,
+       _linkGrace = linkGrace,
+       _sseProbeDelay = sseProbe,
+       _watchdogDelay = watchdog,
+       _sseReprobeAfter = sseReprobeAfter,
+       _backoffSteps = backoff;
 
   final String sessionId;
   final SessionSummary _summary;
   final ApiProvider _apiProvider;
   final VoidCallback _onAuthLost;
   final CatalogProvider? _catalogProvider;
+
+  /// How long a reconnect may run before the UI is allowed to call the link
+  /// broken. The transport heals far more outages than the user should learn
+  /// about, so short gaps never leave this grace window.
+  final Duration _linkGrace;
+
+  /// How long a follow stream may stay silent after its headers arrive before
+  /// the body is assumed to be buffered by an intermediary and the poll
+  /// transport takes over. The host pushes an immediate heartbeat frame, so a
+  /// healthy stream answers in well under a second.
+  final Duration _sseProbeDelay;
+
+  /// Silence on a live stream that means the connection died even though the
+  /// socket never reported an error. The host heartbeats every 15 s.
+  final Duration _watchdogDelay;
+
+  /// Minimum polling age before a resume retries the stream transport, so a
+  /// network change gets a chance to restore push without flapping on every
+  /// foregrounding.
+  final Duration _sseReprobeAfter;
+
+  /// Reconnect delays for consecutive failures; the last entry repeats.
+  final List<Duration> _backoffSteps;
 
   TranscriptFolder folder = TranscriptFolder();
   SessionHeader? header;
@@ -63,6 +103,7 @@ class ChatController extends ChangeNotifier {
   bool _cancelling = false;
   bool _paused = false;
   bool _connected = false;
+  bool _degraded = false;
   bool _authNotified = false;
   bool _disposed = false;
 
@@ -71,6 +112,10 @@ class ChatController extends ChangeNotifier {
   Timer? _reconnect;
   Timer? _notifyTimer;
   Timer? _sseProbe;
+  Timer? _degradeTimer;
+  Timer? _initialRetry;
+  int _initialAttempt = 0;
+  DateTime? _pollingSince;
   bool _polling = false;
   ContextUsage? _contextUsage;
   Future<void>? _contextRefresh;
@@ -89,7 +134,17 @@ class ChatController extends ChangeNotifier {
 
   bool get loading => _loading;
   bool get loaded => _loaded;
-  bool get connected => _connected;
+
+  /// Whether the follow link should be treated as connected.
+  ///
+  /// A dropped stream stays "connected" through the grace window: the
+  /// transport reconnects on its own and ordinary requests keep working the
+  /// whole time, so a short gap is not a state the user needs to see. Only an
+  /// outage that outlives [_linkGrace] turns this false.
+  bool get connected => _loaded && !_degraded && !_authNotified;
+
+  /// The outage outlived the grace window: the UI may now offer "reconnecting".
+  bool get linkDegraded => _degraded;
   bool get sending => _sending;
   bool get cancelling => _cancelling;
   bool get running => folder.running;
@@ -163,34 +218,54 @@ class ChatController extends ChangeNotifier {
       _loading = false;
       _loaded = true;
       _error = null;
+      _initialAttempt = 0;
       _notifyNow();
       unawaited(refreshContextUsage());
       unawaited(refreshGoal());
       unawaited(refreshSkills());
       _startFollow();
     } on ApiException catch (error) {
-      _loading = false;
-      _loaded = false;
-      _error = error.message;
-      if (error.isAuthFailure) _notifyAuthLost();
-      _notifyNow();
+      if (error.isAuthFailure) {
+        _notifyAuthLost();
+        return;
+      }
+      _failInitialLoad(error.message);
     } catch (error) {
-      _loading = false;
-      _loaded = false;
-      _error = describeFailure(error);
-      _notifyNow();
+      _failInitialLoad(describeFailure(error));
     }
   }
 
+  /// The first snapshot never arrived (the host may still be waking the tunnel).
+  ///
+  /// The transcript has nothing to show yet, so this is the one case where the
+  /// screen is genuinely blocked; even so it retries on its own and only shows
+  /// the host's reason if the retry budget is spent.
+  void _failInitialLoad(String message) {
+    _loading = false;
+    _loaded = false;
+    _error = message;
+    _notifyNow();
+    if (_disposed || _paused) return;
+    _initialAttempt += 1;
+    if (_initialAttempt > 3) return;
+    _initialRetry?.cancel();
+    _initialRetry = Timer(_backoff(_initialAttempt), () {
+      _initialRetry = null;
+      if (_disposed || _paused || _loaded) return;
+      unawaited(load());
+    });
+  }
+
+  /// Retry the snapshot or the live link, depending on how far the view got.
+  ///
+  /// Nothing in the recovery path needs this; it exists for the error banner and
+  /// for an explicit user tap that wants to skip the pending backoff.
   Future<void> retry() async {
     if (_loaded) {
-      if (_polling) {
-        _startPolling();
-      } else {
-        _startFollow();
-      }
+      reconnectNow();
       return;
     }
+    _initialAttempt = 0;
     await load();
   }
 
@@ -579,6 +654,9 @@ class ChatController extends ChangeNotifier {
     _watchdog = null;
     _reconnect?.cancel();
     _reconnect = null;
+    _degradeTimer?.cancel();
+    _degradeTimer = null;
+    _degraded = false;
     _notifyTimer?.cancel();
     _notifyTimer = null;
     final follow = _followSub;
@@ -722,6 +800,8 @@ class ChatController extends ChangeNotifier {
   void pause() {
     if (_paused) return;
     _paused = true;
+    _initialRetry?.cancel();
+    _initialRetry = null;
     _followGeneration += 1;
     _pollGeneration += 1;
     _sseProbe?.cancel();
@@ -732,6 +812,9 @@ class ChatController extends ChangeNotifier {
     _watchdog = null;
     _reconnect?.cancel();
     _reconnect = null;
+    _degradeTimer?.cancel();
+    _degradeTimer = null;
+    _degraded = false;
     _connected = false;
     _notifyNow();
   }
@@ -739,7 +822,38 @@ class ChatController extends ChangeNotifier {
   void resume() {
     if (!_paused) return;
     _paused = false;
-    if (!_loaded || _disposed) return;
+    if (_disposed) return;
+    // A retry that was armed while backgrounded never ran: the snapshot is
+    // still missing, so picking it up here is the only way back.
+    if (!_loaded) {
+      unawaited(load());
+      return;
+    }
+    // A network change is far more likely while the app was backgrounded than
+    // during a single foreground session, so a long-lived poll gets one chance
+    // to hand back to the stream. A recent degrade keeps polling instead of
+    // re-entering the probe window the user just waited through.
+    if (_polling) {
+      final since = _pollingSince;
+      final stale =
+          since == null ||
+          DateTime.now().difference(since) >= _sseReprobeAfter;
+      if (!stale) {
+        _startPolling();
+        return;
+      }
+    }
+    _followAttempt = 0;
+    _startFollow();
+  }
+
+  /// Re-establish the link now, skipping any pending backoff. Recovery never
+  /// depends on this being called; it exists so a tap can shorten a long wait.
+  void reconnectNow() {
+    if (_disposed || !_loaded) return;
+    _reconnect?.cancel();
+    _reconnect = null;
+    _followAttempt = 0;
     if (_polling) {
       _startPolling();
     } else {
@@ -840,20 +954,25 @@ class ChatController extends ChangeNotifier {
 
   void _startFollow() {
     if (_disposed || _paused || !_loaded) return;
+    _followGeneration += 1;
+    final generation = _followGeneration;
     _pollGeneration += 1;
     _polling = false;
+    _pollingSince = null;
     _sseProbe?.cancel();
     _sseProbe = null;
+    // No grace window here: an attempt that has not been confirmed yet is not
+    // an outage. If it stays silent the probe trades it for polling, and only
+    // a poll that also fails starts the window through `_beginRecovery`.
     final DeniaApi api;
     try {
       api = _apiProvider();
     } catch (error) {
-      _error = describeFailure(error);
-      _notifyNow();
+      // No transport at all (unpaired host): this is an outage, not a banner
+      // worth painting over the transcript.
+      _beginRecovery();
       return;
     }
-    _followGeneration += 1;
-    final generation = _followGeneration;
     unawaited(_followSub?.cancel());
     _followSub = null;
     _reconnect?.cancel();
@@ -864,13 +983,11 @@ class ChatController extends ChangeNotifier {
           '/api/sessions/${Uri.encodeComponent(sessionId)}/follow?after=$_lastSeq',
           onOpen: () {
             if (generation != _followGeneration || _disposed) return;
-            _connected = true;
-            _followAttempt = 0;
-            _error = null;
+            // Headers arriving is not proof the body streams through: a
+            // buffering intermediary answers 200 and then holds every frame.
+            // Liveness is only earned by a frame, so the link is not declared
+            // up here.
             _resetWatchdog(generation);
-            _armSseProbe(generation);
-            _refreshLiveProjections();
-            _notifyNow();
           },
         )
         .listen(
@@ -878,7 +995,7 @@ class ChatController extends ChangeNotifier {
             if (generation != _followGeneration || _disposed) return;
             _sseProbe?.cancel();
             _sseProbe = null;
-            _connected = true;
+            _markLinkUp();
             _followAttempt = 0;
             _resetWatchdog(generation);
             _onFollowFrame(frame);
@@ -902,6 +1019,10 @@ class ChatController extends ChangeNotifier {
           cancelOnError: true,
         );
     _resetWatchdog(generation);
+    // Armed from the attempt, not from the handshake: a stream that never
+    // produces its first frame has to be replaced by polling just as surely
+    // as one whose body is buffered.
+    _armSseProbe(generation);
   }
 
   void _onFollowFrame(SseFrame frame) {
@@ -929,11 +1050,13 @@ class ChatController extends ChangeNotifier {
 
   void _armSseProbe(int generation) {
     _sseProbe?.cancel();
-    _sseProbe = Timer(const Duration(seconds: 4), () {
+    _sseProbe = Timer(_sseProbeDelay, () {
       if (generation != _followGeneration || _disposed) return;
       // Headers arrived but no body frame: a buffering proxy (Cloudflare Quick
       // Tunnel does this) has swallowed the stream. Switch to the host's
-      // existing long-poll endpoint instead of waiting for the watchdog.
+      // existing long-poll endpoint instead of waiting for the watchdog. The
+      // link stays "up" while the transports swap, because new messages keep
+      // arriving over ordinary requests the whole time.
       _startPolling();
     });
   }
@@ -941,6 +1064,7 @@ class ChatController extends ChangeNotifier {
   void _startPolling() {
     if (_disposed || _paused || !_loaded) return;
     _polling = true;
+    _pollingSince = DateTime.now();
     _followGeneration += 1;
     _pollGeneration += 1;
     final generation = _pollGeneration;
@@ -952,36 +1076,39 @@ class ChatController extends ChangeNotifier {
     _reconnect = null;
     _watchdog?.cancel();
     _watchdog = null;
-    _connected = false;
+    // The transport is being swapped, not lost: `_connected` stays as it was
+    // so a 25 s hold before the first poll answers cannot read as a
+    // disconnection. The next poll either confirms the link or starts the
+    // grace window through `_beginRecovery`.
     _notifyNow();
     unawaited(_pollLoop(generation));
   }
 
   Future<void> _pollLoop(int generation) async {
     var failures = 0;
+    // The first cycle does not hold on the server: it only proves that plain
+    // requests still reach the host, which is what "degraded" must not deny.
+    var verified = false;
     while (!_disposed && !_paused && generation == _pollGeneration) {
       final DeniaApi api;
       try {
         api = _apiProvider();
       } catch (error) {
-        _connected = false;
-        _error = describeFailure(error);
-        _notifyNow();
+        _beginRecovery();
         await Future<void>.delayed(const Duration(seconds: 5));
         continue;
       }
       try {
         final started = DateTime.now();
-        final result = await api.pollSessionEvents(sessionId, after: _lastSeq);
+        final result = await api.pollSessionEvents(
+          sessionId,
+          after: _lastSeq,
+          waitSeconds: verified ? 25 : 0,
+        );
         if (generation != _pollGeneration) return;
-        final reconnected = !_connected;
-        _connected = true;
         failures = 0;
-        if (_error != null || reconnected) {
-          _error = null;
-          _notifyNow();
-        }
-        if (reconnected) _refreshLiveProjections();
+        verified = true;
+        _markLinkUp();
         for (final raw in result.envelopes) {
           final envelope = SessionEnvelope.fromJson(raw);
           if (envelope == null) continue;
@@ -1003,15 +1130,11 @@ class ChatController extends ChangeNotifier {
           return;
         }
         failures += 1;
-        _connected = false;
-        _error = error.message;
-        _notifyNow();
+        _beginRecovery();
         await Future<void>.delayed(Duration(seconds: min(5, 1 + failures)));
       } catch (error) {
         failures += 1;
-        _connected = false;
-        _error = describeFailure(error);
-        _notifyNow();
+        _beginRecovery();
         await Future<void>.delayed(Duration(seconds: min(5, 1 + failures)));
       }
     }
@@ -1019,7 +1142,7 @@ class ChatController extends ChangeNotifier {
 
   void _resetWatchdog(int generation) {
     _watchdog?.cancel();
-    _watchdog = Timer(const Duration(seconds: 45), () {
+    _watchdog = Timer(_watchdogDelay, () {
       if (generation != _followGeneration || _disposed) return;
       _scheduleFollowReconnect(generation);
     });
@@ -1031,8 +1154,7 @@ class ChatController extends ChangeNotifier {
     _watchdog = null;
     unawaited(_followSub?.cancel());
     _followSub = null;
-    _connected = false;
-    _notifySoon();
+    _beginRecovery();
     if (_reconnect != null) return;
     _followAttempt += 1;
     final delay = _backoff(_followAttempt);
@@ -1040,6 +1162,44 @@ class ChatController extends ChangeNotifier {
       _reconnect = null;
       if (generation != _followGeneration || _disposed || _paused) return;
       _startFollow();
+    });
+  }
+
+  /// The follow link is delivering again: clear the outage, including any
+  /// notice the UI may already have shown.
+  void _markLinkUp() {
+    _degradeTimer?.cancel();
+    _degradeTimer = null;
+    final wasDegraded = _degraded;
+    final changed = !_connected || wasDegraded;
+    _connected = true;
+    _degraded = false;
+    if (changed) {
+      // A recovered link re-reads its projections: events may have been missed
+      // while no transport was confirmed.
+      _refreshLiveProjections();
+      _notifyNow();
+    }
+  }
+
+  /// A reconnect is under way: the link stops counting as confirmed, and only
+  /// a real frame brings it back. The grace window keeps the outage invisible
+  /// until it lasts long enough to be worth reporting.
+  void _beginRecovery() {
+    if (_disposed) return;
+    _connected = false;
+    _armLinkGrace();
+  }
+
+  /// Starts the grace window for an unconfirmed link. Idempotent: one timer
+  /// covers the whole outage, and a confirmed frame cancels it.
+  void _armLinkGrace() {
+    if (_degradeTimer != null || _degraded) return;
+    _degradeTimer = Timer(_linkGrace, () {
+      _degradeTimer = null;
+      if (_disposed || _paused || _connected) return;
+      _degraded = true;
+      notifyListeners();
     });
   }
 
@@ -1068,11 +1228,13 @@ class ChatController extends ChangeNotifier {
     });
   }
 
-  static Duration _backoff(int attempt) {
-    const seconds = [1, 2, 4, 8, 15, 30];
-    final index = min(max(attempt - 1, 0), seconds.length - 1);
-    final jitter = Random().nextInt(500);
-    return Duration(seconds: seconds[index], milliseconds: jitter);
+  Duration _backoff(int attempt) {
+    final index = min(max(attempt - 1, 0), _backoffSteps.length - 1);
+    final base = _backoffSteps[index];
+    // Scatter retries across half the window so a network flap does not line
+    // every client up on the same tick.
+    final jitter = Random().nextInt(max(1, base.inMilliseconds ~/ 2));
+    return base + Duration(milliseconds: jitter);
   }
 
   @override
@@ -1085,7 +1247,9 @@ class ChatController extends ChangeNotifier {
     _followSub = null;
     _watchdog?.cancel();
     _reconnect?.cancel();
+    _degradeTimer?.cancel();
     _notifyTimer?.cancel();
+    _initialRetry?.cancel();
     super.dispose();
   }
 }

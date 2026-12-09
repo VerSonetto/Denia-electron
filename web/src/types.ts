@@ -166,10 +166,19 @@ export interface DiscoveredModel {
 }
 
 /** One configured gateway route in the `llm-openai` section. */
+export interface OpenAiKeyEntry {
+  /** 用户命名；可空/缺省。 */
+  name?: string
+  /** 凭据引用名；磁盘字段名沿用 apiKeyEnv。 */
+  apiKeyEnv?: string
+}
+
 export interface OpenAiProfile {
   baseURL: string
   displayName?: string
   apiKeyEnv?: string
+  /** 多密钥槽位（顺序即运行期轮换顺序）；旧单值 apiKeyEnv 仍然有效。 */
+  keys?: OpenAiKeyEntry[]
   /** 路由的线上协议;缺省即 chat/completions。 */
   protocol?: WireProtocol
   models: {

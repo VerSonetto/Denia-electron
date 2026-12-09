@@ -80,6 +80,7 @@ export function toolCallSummary(name: string, args: string): string {
   if (parsed) {
     switch (name) {
       case 'spawn_agent':
+      case 'spawn_plan_agent':
       case 'fork_agent':
         return readString(parsed, 'description') ?? (readString(parsed, 'prompt') ?? '').slice(0, 90)
       case 'skill':

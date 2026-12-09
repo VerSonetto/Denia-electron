@@ -43,16 +43,25 @@ export function LlmPanel({ notify }: { notify: Notify }) {
       const next = await api.getSettings()
       setSettings(next)
       const view = next.namespaces.find((entry) => entry.ns === OPENAI_NS)
-      const refs: string[] = []
+      // 旧 apiKeyEnv 与新的 keys[] 都要算进去:多密钥网关的凭据徽标才完整。
+      const refs = new Set<string>()
       for (const profile of Object.values(asRecord(view?.value?.providers))) {
-        const keyRef = asRecord(profile).apiKeyEnv
-        if (typeof keyRef === 'string' && keyRef) refs.push(keyRef)
+        const record = asRecord(profile)
+        if (typeof record.apiKeyEnv === 'string' && record.apiKeyEnv) {
+          refs.add(record.apiKeyEnv)
+        }
+        if (Array.isArray(record.keys)) {
+          for (const entry of record.keys) {
+            const keyRef = asRecord(entry).apiKeyEnv
+            if (typeof keyRef === 'string' && keyRef) refs.add(keyRef)
+          }
+        }
       }
-      if (refs.length === 0) {
+      if (refs.size === 0) {
         setCredentials({})
       } else {
         try {
-          setCredentials(await api.describeCredentials(refs))
+          setCredentials(await api.describeCredentials([...refs]))
         } catch {
           // 远程设备无权读宿主凭据台账(/api/credentials 在受限面内);
           // 设置本身仍可查看,只是不显示「已配置」徽标。

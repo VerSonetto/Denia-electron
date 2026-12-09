@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../../i18n'
 import { useConversationFoldMode } from '../../features/conversation/foldMode'
-import { useFollow } from '../../streaming/useFollow'
+import { FollowingBody } from './FollowingBody'
 import { IconChevron, IconThink } from '../icons'
 
 /** 流式摘要取最后一行:读者关心的是模型此刻在说什么。 */
@@ -47,13 +47,9 @@ export function ThinkRow({
   const summaryRef = useRef<HTMLSpanElement | null>(null)
   // 思考框是 240px 的内部滚动框(外层对话容器不被撑高),跟随发生在它自己
   // 身上:流式期间框内吸底,框内手动上翻即脱跟,滚回底部自动恢复。
-  // 引擎与对话流同一套(见 streaming/useFollow),不再各自为政。
-  // alignOnAttach 只在流式时对齐:流式展开=看最新,流式结束后手动展开=从头读。
-  const preRef = useRef<HTMLPreElement | null>(null)
-  const follow = useFollow(preRef, {
-    active: streaming,
-    alignOnAttach: streaming,
-  })
+  // 引擎与另外两种折叠模式同一套(见 FollowingBody / streaming/useFollow),
+  // 不再各自为政。alignOnAttach 只在流式时对齐:流式展开=看最新,流式
+  // 结束后手动展开=从头读。
   useEffect(() => {
     const streamingChanged = previousStreaming.current !== streaming
     const modeChanged = previousFold.current !== foldStreamingReasoning
@@ -124,12 +120,14 @@ export function ThinkRow({
       {open && (
         <div className="disc-body">
           {/* 思考正文不套代码卡外框；限制仍放在自身滚动区，外层对话高度不被撑开。 */}
-          <pre
-            ref={follow.setPort}
+          <FollowingBody
+            as="pre"
+            active={streaming}
+            alignOnAttach={streaming}
             className={`think-content${streaming ? ' think-streaming' : ''}`}
           >
             {text}
-          </pre>
+          </FollowingBody>
         </div>
       )}
     </div>

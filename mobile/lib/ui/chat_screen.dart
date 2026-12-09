@@ -29,8 +29,10 @@ import 'widgets/knowledge_picker_sheet.dart';
 import 'widgets/model_picker.dart';
 import 'widgets/plan_review_sheet.dart';
 import 'widgets/slash_menu.dart';
+import 'toast.dart';
 import 'widgets/tool_card.dart';
 import 'widgets/tool_group.dart';
+import 'widgets/todo_steps.dart';
 import 'widgets/transcript_items.dart';
 import 'widgets/turn_process.dart';
 
@@ -55,8 +57,6 @@ class _ChatScreenState extends State<ChatScreen>
     controller: _scroll,
     onStickChanged: _onStickChanged,
   );
-  Timer? _graceTimer;
-  bool _graceElapsed = false;
   bool _approvalBusy = false;
   bool _planSheetOpen = false;
   ({int start, String query})? _activeSlash;
@@ -110,16 +110,12 @@ class _ChatScreenState extends State<ChatScreen>
     _input.addListener(_onSlashChanged);
     _input.addListener(_onDraftChanged);
     _focus.addListener(_onSlashChanged);
-    _graceTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _graceElapsed = true);
-    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.app.removeListener(_onAppChanged);
-    _graceTimer?.cancel();
     _dockMeasureTimer?.cancel();
     _chat.removeListener(_onChatChanged);
     _chat.dispose();
@@ -166,12 +162,14 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
+  /// Non-text gate for the optimize key. Draft presence is evaluated inside the
+  /// composer from its controller so the key reacts to typing immediately; this
+  /// screen only rebuilds on session/app events, not on every keystroke.
   bool get _canOptimize =>
       widget.app.online &&
       !_chat.running &&
       !_chat.sending &&
       !_optimizing &&
-      _input.text.trim().isNotEmpty &&
       _chat.selection != null;
 
   void _optimizeOrCancel() {
@@ -187,7 +185,9 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Future<void> _optimize() async {
-    if (!_canOptimize) return;
+    // The gate no longer inspects the draft, so keep the old "nothing to
+    // optimize" guard here: an empty/whitespace draft must never start a run.
+    if (!_canOptimize || _input.text.trim().isEmpty) return;
     final selection = _chat.selection;
     if (selection == null) return;
     final original = _input.text;
@@ -211,8 +211,7 @@ class _ChatScreenState extends State<ChatScreen>
           _optimizing = false;
           _optimizeDraft = null;
         });
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(describeFailure(error))));
+        showToast(context, describeFailure(error));
       }
       return;
     }
@@ -249,8 +248,7 @@ class _ChatScreenState extends State<ChatScreen>
       });
       final message = describeFailure(error);
       if (!message.contains('已取消')) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(message)));
+        showToast(context, message);
       }
     } finally {
       if (generation == _optimizeGeneration) {
@@ -274,8 +272,7 @@ class _ChatScreenState extends State<ChatScreen>
         _optimizeDraft = null;
       });
       if (!quiet) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('已取消优化')));
+        showToast(context, '已取消优化');
       }
     }
   }
@@ -336,15 +333,13 @@ class _ChatScreenState extends State<ChatScreen>
 
   Future<void> _openKnowledgePicker() async {
     if (!widget.app.online) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('连接断开，暂时无法读取知识库')));
+      showToast(context, '连接断开，暂时无法读取知识库');
       return;
     }
     await _ensureKnowledgeBases();
     if (!mounted) return;
     if (_knowledgeBases.isEmpty && _knowledgeError != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(_knowledgeError!)));
+      showToast(context, _knowledgeError!);
       return;
     }
     final result = await showKnowledgePicker(
@@ -400,10 +395,9 @@ class _ChatScreenState extends State<ChatScreen>
           offset: token.start.clamp(0, merged.length),
         ),
       );
-      final messenger = ScaffoldMessenger.of(context);
       final error = await _chat.compactContext();
       if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text(error ?? '正在压缩会话上下文…')));
+      showToast(context, error ?? '正在压缩会话上下文…');
       return;
     }
 
@@ -426,7 +420,7 @@ class _ChatScreenState extends State<ChatScreen>
     final action = goal.status == 'active' ? 'pause' : 'resume';
     final error = await _chat.changeGoal(action);
     if (!mounted || error == null) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    showToast(context, error);
   }
 
   void _onStickChanged(bool stick) {
@@ -497,28 +491,12 @@ class _ChatScreenState extends State<ChatScreen>
       if (confirmed != true || !mounted) return;
 
       HapticFeedback.mediumImpact();
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.showSnackBar(
-        const SnackBar(
-          duration: Duration(minutes: 1),
-          content: Row(
-            children: [
-              SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              SizedBox(width: 10),
-              Text('正在回退…'),
-            ],
-          ),
-        ),
-      );
+      showToast(context, '正在回退…');
       final outcome = await _chat.rewindTo(message.seq);
-      messenger.hideCurrentSnackBar();
+      DeniaToast.dismiss();
       if (!mounted) return;
       if (outcome.error != null) {
-        messenger.showSnackBar(SnackBar(content: Text(outcome.error!)));
+        showToast(context, outcome.error!, error: true);
         return;
       }
       final result = outcome.result;
@@ -533,12 +511,11 @@ class _ChatScreenState extends State<ChatScreen>
         if (mounted) _scrollToLatest();
       });
       final restored = result.changedFiles.length;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            restored == 0 ? '已回退，消息已放回输入框' : '已回退，恢复 $restored 个文件；消息已放回输入框',
-          ),
-        ),
+      showToast(
+        context,
+        restored == 0
+            ? '已回退，消息已放回输入框'
+            : '已回退，恢复 $restored 个文件；消息已放回输入框',
       );
       unawaited(widget.app.refreshSessions());
     } on ApiException catch (error) {
@@ -546,13 +523,11 @@ class _ChatScreenState extends State<ChatScreen>
       if (error.isAuthFailure) {
         _onAuthLost();
       } else {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.message)));
+        showToast(context, error.message);
       }
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(describeFailure(error))));
+      showToast(context, describeFailure(error));
     } finally {
       if (mounted) setState(() => _rewindBusy = false);
     }
@@ -574,9 +549,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted) return;
     setState(() => _creatingSession = false);
     if (session == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(widget.app.lastError ?? '新建会话失败')));
+      showToast(context, widget.app.lastError ?? '新建会话失败', error: true);
       return;
     }
     await Navigator.of(context).pushReplacement(
@@ -667,6 +640,7 @@ class _ChatScreenState extends State<ChatScreen>
                       hasContent: hasContent,
                       creating: _creatingSession,
                       modelLabel: _modelLabel() ?? '选择模型',
+                      reasoningEffort: _chat.selection?.reasoningEffort,
                       permissionLabel: _chat.permission.label,
                       onPermissionTap: _pickPermission,
                       onBack: () => Navigator.of(context).maybePop(),
@@ -681,11 +655,15 @@ class _ChatScreenState extends State<ChatScreen>
                         onClose: _chat.clearError,
                         danger: true,
                       )
-                    else if (_graceElapsed && _chat.loaded && !_chat.connected)
+                    else if (_chat.linkDegraded)
+                      // Recovery already runs underneath; the banner explains a
+                      // delay that outlived the grace window and offers a way
+                      // to skip the remaining backoff. It never asks the user
+                      // to repair the connection.
                       _ChatBanner(
-                        text: '实时流连接中断，正在后台重连…',
+                        text: '实时流重连中，消息仍可正常收发…',
                         actionLabel: '立即重连',
-                        onAction: _reconnect,
+                        onAction: _chat.reconnectNow,
                       ),
                     Expanded(
                       child: Stack(
@@ -793,14 +771,9 @@ class _ChatScreenState extends State<ChatScreen>
                                             sending: _chat.sending,
                                             cancelling: _chat.cancelling,
                                             connected: connected,
-                                            modelLabel: _modelLabel(),
-                                            reasoningEffort: _chat
-                                                .selection
-                                                ?.reasoningEffort,
                                             onSend: _send,
                                             onStop: _stop,
                                             onAddTap: _composerActions,
-                                            onModelTap: _pickModel,
                                             contextUsage: _chat.contextUsage,
                                             onContextTap: _openContext,
                                             canOptimize: _canOptimize,
@@ -1070,11 +1043,19 @@ class _ChatScreenState extends State<ChatScreen>
     var index = 0;
     while (index < items.length) {
       final item = items[index];
+      if (item is ToolItem && item.rendersTodoSteps) {
+        // 待办清单是自己的进度组件，不参与"连续工具调用"的合并：
+        // 折进 ToolGroupView 后步骤与状态就看不见了。
+        rows.add(_ItemDisplayRow(item));
+        index += 1;
+        continue;
+      }
       if (item is ToolItem && item.ask == null) {
         var end = index + 1;
         while (end < items.length &&
             items[end] is ToolItem &&
-            (items[end] as ToolItem).ask == null) {
+            (items[end] as ToolItem).ask == null &&
+            !(items[end] as ToolItem).rendersTodoSteps) {
           end += 1;
         }
         final run = items.sublist(index, end).cast<ToolItem>();
@@ -1148,6 +1129,14 @@ class _ChatScreenState extends State<ChatScreen>
           running: item.isRunning,
         );
       }
+      final todos = item.todos;
+      if (item.rendersTodoSteps && todos != null) {
+        return TodoStepsCard(
+          todos: todos,
+          previousTodos: item.previousTodos,
+          running: item.isRunning,
+        );
+      }
       return ToolCard(item: item);
     }
     if (item is NoticeItem) return NoticeView(item: item);
@@ -1180,8 +1169,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted) return;
     if (error != null) {
       if (_input.text.trim().isEmpty) _input.text = text;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
+      showToast(context, error);
       return;
     }
     final command = parseLeadingCommand(text);
@@ -1197,8 +1185,7 @@ class _ChatScreenState extends State<ChatScreen>
     final error = await _chat.cancelTurn();
     if (!mounted) return;
     if (error != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
+      showToast(context, error);
     }
   }
 
@@ -1294,14 +1281,8 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted) return;
     setState(() => _approvalBusy = false);
     if (error != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
+      showToast(context, error);
     }
-  }
-
-  Future<void> _reconnect() async {
-    if (!widget.app.online) await widget.app.retryConnection();
-    if (mounted) _chat.retry();
   }
 
   Future<void> _composerActions() async {
@@ -1476,8 +1457,7 @@ class _ChatScreenState extends State<ChatScreen>
     final error = await _chat.setPermission(selected);
     if (!mounted) return;
     if (error != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
+      showToast(context, error);
     }
   }
 }

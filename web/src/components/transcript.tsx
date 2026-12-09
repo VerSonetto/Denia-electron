@@ -31,6 +31,8 @@ export function Transcript({
   onRewind,
   onFork,
   onLoopContinue,
+  onUiPrompt,
+  onUiChoose,
 }: {
   nodes: TranscriptNode[]
   /** 会话头 cwd:收尾产物行里相对路径的锚点。 */
@@ -50,6 +52,10 @@ export function Transcript({
   onFork?: (seq: number) => void
   /** 死循环提示行点「继续」:自动发送继续消息。 */
   onLoopContinue?: () => void
+  /** 可视化界面的动作写回输入框。 */
+  onUiPrompt?: (text: string) => void
+  /** 可视化界面的选项被选中。 */
+  onUiChoose?: (value: string) => void
 }) {
   // 压缩中占位行不进 nodes state:它是纯本地的瞬时状态,不该污染事件流
   // fold 的结果(否则重拉快照/切视图时会出现幽灵行)。
@@ -119,6 +125,8 @@ export function Transcript({
             onFork={onFork}
             onLoopContinue={onLoopContinue}
             showActions={showActions}
+            {...(onUiPrompt ? { onUiPrompt } : {})}
+            {...(onUiChoose ? { onUiChoose } : {})}
           />
         ) : row.kind === 'tool-group' ? (
           <ToolGroup

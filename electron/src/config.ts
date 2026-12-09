@@ -50,12 +50,24 @@ export interface ProviderModelConfig {
   remoteCompaction?: RemoteCompactionConfig
 }
 
+/** 一条可独立命名/留空的密钥槽位;磁盘字段名沿用 `apiKeyEnv`(在 keys 里即 `ref`)。 */
+export interface ProviderKeyConfig {
+  /** 用户命名；可空/缺省。 */
+  name?: string
+  /** 凭据引用名（.credentials.yaml / 环境变量），磁盘字段名沿用 apiKeyEnv。 */
+  ref?: string
+  /** 运行期解析出的明文；不落盘。 */
+  apiKey?: string
+}
+
 export interface ProviderConfig {
   id: string
   name: string
   baseURL: string
   apiKey?: string
   apiKeyEnv?: string
+  /** 多密钥槽位（顺序即运行期轮换顺序）；旧的单值 apiKey/apiKeyEnv 仍然有效。 */
+  keys?: ProviderKeyConfig[]
   protocol?: WireProtocol
   models: ProviderModelConfig[]
   defaultContextWindow?: number
@@ -261,6 +273,49 @@ function headersFromRaw(raw: unknown): Record<string, string> | undefined {
   return Object.keys(headers).length > 0 ? headers : undefined
 }
 
+/** `keys` 数组解析:名称可空、ref 可空;完全空的条目丢弃。 */
+function keysFromRaw(raw: unknown, credentials: CredentialRefs): ProviderKeyConfig[] {
+  if (!Array.isArray(raw)) return []
+  const keys: ProviderKeyConfig[] = []
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue
+    const name =
+      typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : undefined
+    const ref =
+      typeof entry.apiKeyEnv === 'string' && entry.apiKeyEnv.trim() !== ''
+        ? entry.apiKeyEnv.trim()
+        : undefined
+    const inline = typeof entry.apiKey === 'string' && entry.apiKey.trim() !== ''
+      ? entry.apiKey.trim()
+      : undefined
+    // ref 优先(凭据链),否则用条目自带的明文(config.json 场景)。
+    const apiKey = ref ? resolveSecret(ref, credentials) : inline
+    if (!name && !ref && !apiKey) continue
+    keys.push({
+      ...(name ? { name } : {}),
+      ...(ref ? { ref } : {}),
+      ...(apiKey ? { apiKey } : {}),
+    })
+  }
+  return keys
+}
+
+/** 旧单 key 配置合成的唯一槽位:apiKeyEnv 优先,其次 config.json 里直接写的 apiKey。 */
+function legacyKeysFromRaw(
+  raw: Record<string, unknown>,
+  apiKeyEnv: string | undefined,
+  credentials: CredentialRefs,
+): ProviderKeyConfig[] {
+  if (apiKeyEnv) {
+    const resolved = resolveSecret(apiKeyEnv, credentials)
+    return [{ ref: apiKeyEnv, ...(resolved ? { apiKey: resolved } : {}) }]
+  }
+  if (typeof raw.apiKey === 'string' && raw.apiKey.trim() !== '') {
+    return [{ apiKey: raw.apiKey.trim() }]
+  }
+  return []
+}
+
 function providerFromRaw(
   id: string,
   raw: unknown,
@@ -271,12 +326,18 @@ function providerFromRaw(
     ? raw.models.map(modelFromRaw).filter((model): model is ProviderModelConfig => model !== null)
     : []
   const apiKeyEnv = typeof raw.apiKeyEnv === 'string' ? raw.apiKeyEnv : undefined
+  const keys = keysFromRaw(raw.keys, credentials)
   return {
     id,
     name: typeof raw.displayName === 'string' && raw.displayName.trim() ? raw.displayName : id,
     baseURL: raw.baseURL,
     ...(apiKeyEnv ? { apiKeyEnv } : {}),
     ...(resolveSecret(apiKeyEnv, credentials) ? { apiKey: resolveSecret(apiKeyEnv, credentials) } : {}),
+    ...(keys.length > 0
+      ? { keys }
+      : apiKeyEnv || typeof raw.apiKey === 'string'
+        ? { keys: legacyKeysFromRaw(raw, apiKeyEnv, credentials) }
+        : {}),
     protocol: normalizeProtocol(raw.protocol),
     models,
     ...(stringArray(raw.inputModalities) ? { inputModalities: stringArray(raw.inputModalities) } : {}),
@@ -348,7 +409,15 @@ export function loadConfig(home: string): AppConfig {
   if (fs.existsSync(file)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as AppConfig
-      if (Array.isArray(parsed.providers) && parsed.providers.length > 0) return parsed
+      if (Array.isArray(parsed.providers) && parsed.providers.length > 0) {
+        // config.json 是手写覆盖:把 apiKeyEnv 一并解析成运行期明文,同时补齐 keys,
+        // 让下游只需要看 resolveApiKeys。
+        const credentials = loadCredentialRefs(home)
+        parsed.providers = parsed.providers.map((provider) =>
+          normalizeFileProvider(provider, credentials),
+        )
+        return parsed
+      }
     } catch {
       // A broken override must not take the host down: fall through to shared settings.
     }
@@ -366,13 +435,59 @@ export function saveConfig(home: string, config: AppConfig): void {
   fs.writeFileSync(configPath(home), JSON.stringify(config, null, 2) + '\n', 'utf8')
 }
 
+/** config.json 里的 provider:补齐 keys,并把 apiKeyEnv 解析成运行期明文。 */
+function normalizeFileProvider(
+  provider: ProviderConfig,
+  credentials: CredentialRefs,
+): ProviderConfig {
+  if (!isRecord(provider)) return provider
+  const apiKeyEnv = typeof provider.apiKeyEnv === 'string' && provider.apiKeyEnv.trim() !== ''
+    ? provider.apiKeyEnv.trim()
+    : undefined
+  const keys = keysFromRaw(provider.keys, credentials)
+  if (keys.length > 0) {
+    return { ...provider, keys }
+  }
+  if (apiKeyEnv) {
+    const resolved = resolveSecret(apiKeyEnv, credentials)
+    return { ...provider, apiKeyEnv, keys: [{ ref: apiKeyEnv, ...(resolved ? { apiKey: resolved } : {}) }] }
+  }
+  if (typeof provider.apiKey === 'string' && provider.apiKey.trim() !== '') {
+    return { ...provider, keys: [{ apiKey: provider.apiKey.trim() }] }
+  }
+  return provider
+}
+
+/** 返回主 key:显式 apiKey → 第一把已解析的 keys → 环境变量。 */
 export function resolveApiKey(provider: ProviderConfig): string | undefined {
   if (provider.apiKey?.trim()) return provider.apiKey.trim()
+  for (const key of provider.keys ?? []) {
+    if (key.apiKey?.trim()) return key.apiKey.trim()
+  }
   if (provider.apiKeyEnv) {
     const value = process.env[provider.apiKeyEnv]
     if (value?.trim()) return value.trim()
   }
   return undefined
+}
+
+/**
+ * 运行期可用的全部密钥:按 `keys` 顺序去重去空白。
+ * 没有 keys(纯旧配置)时回退到 `resolveApiKey` 的单值结果。
+ * 运行期轮换(key 失效后换下一把)由调用方按此顺序推进游标。
+ */
+export function resolveApiKeys(provider: ProviderConfig): string[] {
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const entry of provider.keys ?? []) {
+    const value = entry.apiKey?.trim()
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    keys.push(value)
+  }
+  if (keys.length > 0) return keys
+  const single = resolveApiKey(provider)
+  return single ? [single] : []
 }
 
 export function resolveDefault(config: AppConfig): DefaultSelection {

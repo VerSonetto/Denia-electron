@@ -58,7 +58,7 @@ export function excludedPresetTools(features: PresetFeatures): string[] {
     ...(features.goal ? [] : ['get_goal', 'update_goal', 'goal_read']),
     ...(features.taskLedger ? [] : ['run_checks']),
     ...(features.skills ? [] : ['skill']),
-    ...(features.subagents ? [] : ['spawn_agent', 'fork_agent', 'create_subagent', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent']),
+    ...(features.subagents ? [] : ['spawn_agent', 'spawn_plan_agent', 'fork_agent', 'create_subagent', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent']),
     ...(features.jobs ? [] : ['job_start', 'job_list', 'job_output', 'job_kill']),
     ...(features.browser ? [] : ['browser']),
     ...(features.ask ? [] : ['ask']),

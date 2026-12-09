@@ -32,6 +32,8 @@ import {
   modeOfPermission,
   normalizeInlineSpec,
   parentGrant,
+  planDispatch,
+  planToolGrant,
   resolveDispatch,
 } from './resolver.ts'
 import type {
@@ -41,15 +43,22 @@ import type {
   SubagentProfile,
 } from './types.ts'
 import {
+  PLAN_FORBIDDEN_PARENT_TOOLS,
+  PLAN_READ_ONLY_TOOLS,
+  PLAN_SPAWN_TOOL,
+  PLAN_SUBAGENT_MODE,
   SUBAGENT_CODES,
   SUBAGENT_SCHEMA_VERSION,
   SUBAGENT_SNAPSHOT_FILE,
   SUBAGENT_SNAPSHOT_VERSION,
   builtinSubagentProfiles,
   ceilingDeniedTool,
+  childExecutionDenial,
   childHardDenied,
   effectivePermissionMode,
+  isPlanSubagent,
   legacyChildTools,
+  planChildToolAllowed,
   validateProfile,
 } from './types.ts'
 
@@ -191,6 +200,8 @@ export class SubagentRuntime {
     args: DelegateArgs,
     ctx: { cwd: string; selection?: ModelSelection },
     fork: boolean,
+    plan = false,
+    planArgs?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const parentHeader = this.store.header(owner)
     if (!parentHeader) throw new Error('缺少父会话身份')
@@ -205,28 +216,54 @@ export class SubagentRuntime {
     }
     const parentPermission = this.port.permissionStateOf(owner)
     const parentMode = modeOfPermission(parentPermission)
+    if (plan && parentMode !== 'plan') {
+      throw new ProfileError(
+        SUBAGENT_CODES.planRequired,
+        'spawn_plan_agent 只能在计划模式使用；当前可直接用 spawn_agent 派遣。',
+      )
+    }
+    if (!plan && parentMode === 'plan') {
+      throw new ProfileError(
+        SUBAGENT_CODES.planDelegationForbidden,
+        '计划模式禁止派遣可执行子代理：请改用 spawn_plan_agent 派遣只读调研子代理，完成调研后用 exit_plan 提交计划。',
+      )
+    }
     const parentSelection = ctx.selection
     if (!parentSelection) throw new Error('子代理无法继承模型选择（缺少父会话模型）')
     const projectRoot = this.projectRootOf(ctx.cwd)
     const registered = this.registeredToolNames()
     const presetId = presetIdOf(this.store.read(owner)?.events ?? [], parentHeader)
     const preset = resolvePreset(this.store.home, presetId)
-    const grant = parentGrant(registered, preset.tools, parentMode, preset.features)
+    // A preset without the subagent feature (or with an explicit tool list that
+    // omits the plan tool) must not gain it through the dedicated entry either.
+    if (plan && !parentGrant(registered, preset.tools, parentMode, preset.features).includes(PLAN_SPAWN_TOOL)) {
+      throw new ProfileError(
+        SUBAGENT_CODES.planDelegationForbidden,
+        '当前预设没有开放计划模式委派工具（spawn_plan_agent）：请直接调研，或请用户调整预设。',
+      )
+    }
 
     let profile = undefined
-    if (args.profile_id !== undefined) {
+    if (!plan && args.profile_id !== undefined) {
       profile = this.profiles.resolve(projectRoot, args.profile_id)
-    } else if (args.inline === undefined) {
+    } else if (!plan && args.inline === undefined) {
       const legacyPath = args.persona !== undefined || args.allowed_tools !== undefined
       if (!legacyPath) profile = this.profiles.resolveDefault(projectRoot)
     }
-    const dispatch = resolveDispatch({
-      args,
-      fork,
-      parent: { registered, mode: parentMode, selection: parentSelection, presetTools: preset.tools, presetFeatures: preset.features },
-      ...(profile ? { profile } : {}),
-      defaulted: args.profile_id === undefined && args.inline === undefined,
-    })
+    const dispatch = plan
+      ? planDispatch(planArgs ?? (args as unknown as Record<string, unknown>), {
+          registered,
+          selection: parentSelection,
+          ...(preset.tools ? { presetTools: preset.tools } : {}),
+          presetFeatures: preset.features,
+        })
+      : resolveDispatch({
+          args,
+          fork,
+          parent: { registered, mode: parentMode, selection: parentSelection, presetTools: preset.tools, presetFeatures: preset.features },
+          ...(profile ? { profile } : {}),
+          defaulted: args.profile_id === undefined && args.inline === undefined,
+        })
     if (dispatch.instructions.length > 64 * 1024) {
       throw new Error('子代理角色提示词过大（超过 64 KiB）')
     }
@@ -241,7 +278,7 @@ export class SubagentRuntime {
     const descriptor: SubagentDescriptor = {
       label,
       depth: 1,
-      mode: fork ? 'fork' : 'spawn',
+      mode: plan ? PLAN_SUBAGENT_MODE : fork ? 'fork' : 'spawn',
       selection: dispatch.selection,
       snapshotVersion: SUBAGENT_SNAPSHOT_VERSION,
       name: dispatch.name,
@@ -252,8 +289,8 @@ export class SubagentRuntime {
         revision: dispatch.revision,
         inline: dispatch.inline,
       },
-      effectiveTools: dispatch.tools,
-      permissionCeiling: dispatch.permissionCeiling,
+      effectiveTools: plan ? planToolGrant(dispatch.tools) : dispatch.tools,
+      permissionCeiling: plan ? 'read-only' : dispatch.permissionCeiling,
       createdPermissionMode: parentMode,
       delegationAllowed: false,
       instructionScope: 'project-only',
@@ -485,6 +522,11 @@ export class SubagentRuntime {
     this.completions.kick(sessionId)
   }
 
+  /** Stop automatic wakes without cancelling anything (plan-mode guard). */
+  pauseSession(sessionId: string): void {
+    this.completions.pause(sessionId)
+  }
+
   /**
    * Startup recovery: replay a recent child completion and wake any session
    * whose inbox still holds undelivered results. Older history is left alone
@@ -681,6 +723,14 @@ export class SubagentRuntime {
     if (!this.canControl(owner, target, false)) {
       throw new Error('目标不在当前代理允许控制的谱系范围内')
     }
+    // A plan parent may only wake read-only research children; waking an
+    // execution child would resume writes the plan mode forbids.
+    if (this.planWakesBlocked(owner, target)) {
+      throw new ProfileError(
+        SUBAGENT_CODES.planDelegationForbidden,
+        '计划模式不能唤醒可执行子代理：已有执行型子代理会被暂停。请用 spawn_plan_agent 派遣只读调研子代理。',
+      )
+    }
     const id = randomUUID()
     this.enqueue(target, id, `[代理 ${owner} 发来消息]\n${message}`, `agent:${owner}`)
     return { messageId: id, target }
@@ -693,6 +743,33 @@ export class SubagentRuntime {
     this.completions.pause(target)
     this.port.cancel(target)
     this.cleanJobs(target)
+  }
+
+  /**
+   * Entering plan mode must stop execution that was already authorized:
+   * running turns, queued messages and background jobs of every ordinary
+   * descendant. Plan research children stay untouched; nothing is deleted.
+   */
+  enforcePlan(owner: string): void {
+    if (!this.parentInPlan(owner)) return
+    for (const child of this.descendants(owner)) {
+      if (isPlanSubagent(child.descriptor)) continue
+      this.completions.pause(child.id)
+      this.port.cancel(child.id)
+      this.cleanJobs(child.id)
+    }
+  }
+
+  /**
+   * An execution child whose parent entered plan mode must not be woken by a
+   * queued message, a completion or a restart: its grant predates the switch.
+   */
+  blockedByParentPlan(sessionId: string): boolean {
+    const header = this.store.header(sessionId)
+    const descriptor = header?.subagent
+    if (!descriptor || isPlanSubagent(descriptor)) return false
+    const parent = header?.parent_session
+    return parent !== undefined && this.parentInPlan(parent)
   }
 
   /**
@@ -823,6 +900,16 @@ export class SubagentRuntime {
   catalogText(sessionId: string): string | null {
     const header = this.store.header(sessionId)
     if (!header || header.subagent) return null
+    // Plan mode has no profile choice: advertising the editable catalog would
+    // only invite a dispatch the runtime refuses.
+    if (this.parentInPlan(sessionId)) {
+      return [
+        CATALOG_HEADER,
+        '计划模式：委派调研只能用 spawn_plan_agent，子代理固定只读（读取、检索、知识库、轨迹与向父代理汇报），不能改文件、运行命令、使用浏览器/MCP 或再派遣。',
+        'spawn_agent / fork_agent / create_subagent 在计划模式不可用；已有执行型子代理会被暂停，退出计划模式后再继续。',
+        '完成调研后用 exit_plan 提交计划并等待用户审批。',
+      ].join('\n')
+    }
     const root = this.projectRootOf(header.cwd)
     const entries = this.profiles.catalogEntries(root)
     if (entries.length === 0) return null
@@ -844,12 +931,18 @@ export class SubagentRuntime {
   }
 
   toolSchemas(sessionId: string): ToolSchema[] {
-    const isChild = this.store.header(sessionId)?.subagent !== undefined
-    const schemas = isChild ? CHILD_TOOL_SCHEMAS : PARENT_TOOL_SCHEMAS
+    const header = this.store.header(sessionId)
+    const isChild = header?.subagent !== undefined
+    const planParent = header !== null && header.subagent === undefined && this.parentInPlan(sessionId)
+    const schemas = isChild
+      ? CHILD_TOOL_SCHEMAS
+      : planParent
+        ? [...PLAN_PARENT_TOOL_SCHEMAS]
+        : PARENT_TOOL_SCHEMAS
     return schemas.filter((schema) => {
+      if (planParent && PLAN_FORBIDDEN_PARENT_TOOLS.includes(schema.name)) return false
       const tools = this.grantOf(sessionId)
       if (tools === null) {
-        const header = this.store.header(sessionId)
         if (header && !header.subagent) {
           const presetId = presetIdOf(this.store.read(sessionId)?.events ?? [], header)
           const preset = resolvePreset(this.store.home, presetId)
@@ -859,6 +952,24 @@ export class SubagentRuntime {
       }
       return tools === null || tools.includes(schema.name) || schema.name === 'send_message' || schema.name === 'session_trace'
     })
+  }
+
+  /** The parent session's collaboration mode, projected from its own log. */
+  parentInPlan(sessionId: string): boolean {
+    return this.port.permissionStateOf(sessionId).collaboration === 'plan'
+  }
+
+  /** Plan parents may only wake plan research children (see `send`). */
+  private planWakesBlocked(owner: string, target: string): boolean {
+    const ownerHeader = this.store.header(owner)
+    const targetHeader = this.store.header(target)
+    return (
+      ownerHeader !== null &&
+      ownerHeader.subagent === undefined &&
+      targetHeader?.subagent !== undefined &&
+      this.parentInPlan(owner) &&
+      !isPlanSubagent(targetHeader.subagent)
+    )
   }
 
   async executeTool(
@@ -875,6 +986,17 @@ export class SubagentRuntime {
             delegateArgsOf(args),
             { cwd: ctx.cwd, ...(ctx.selection ? { selection: ctx.selection } : {}) },
             name === 'fork_agent',
+          )
+          return { content: JSON.stringify(result), isError: false }
+        }
+        case PLAN_SPAWN_TOOL: {
+          const result = await this.spawn(
+            ctx.sessionId,
+            planDelegateArgsOf(args),
+            { cwd: ctx.cwd, ...(ctx.selection ? { selection: ctx.selection } : {}) },
+            false,
+            true,
+            args,
           )
           return { content: JSON.stringify(result), isError: false }
         }
@@ -952,6 +1074,12 @@ export class SubagentRuntime {
       throw new ProfileError(
         'subagent/host-administration',
         '子代理不能创建或修改子代理定义；请把需求交回主代理',
+      )
+    }
+    if (modeOfPermission(this.port.permissionStateOf(owner)) === 'plan') {
+      throw new ProfileError(
+        SUBAGENT_CODES.planDelegationForbidden,
+        '计划模式禁止创建或修改永久子代理定义：请先完成调研并提交计划，批准后再调整定义。',
       )
     }
     const id = expectText(args, 'id').trim()
@@ -1167,6 +1295,17 @@ function delegateArgsOf(args: Record<string, unknown>): DelegateArgs {
   if (typeof args.run_in_background === 'boolean') out.run_in_background = args.run_in_background
   if (typeof args.persona === 'string') out.persona = args.persona
   if (args.max_depth !== undefined) out.max_depth = args.max_depth
+  return out
+}
+
+/**
+ * Plan delegation carries only the task. The raw arguments go to
+ * `planDispatch` separately so it can report every widening attempt instead of
+ * silently ignoring it.
+ */
+function planDelegateArgsOf(args: Record<string, unknown>): DelegateArgs {
+  const out: DelegateArgs = { prompt: typeof args.prompt === 'string' ? args.prompt : '' }
+  if (typeof args.description === 'string') out.description = args.description
   return out
 }
 
@@ -1552,6 +1691,22 @@ const FORK_SCHEMA: ToolSchema = {
     '以父会话已闭合历史为种子创建子代理（不含全局指令与旧摘要），沿用父模型（跨模型会被拒绝），其余同 spawn_agent。始终后台执行并立即返回 pending。',
 }
 
+/** Plan-mode delegation: fixed read-only research, no profile or tool choices. */
+const PLAN_SPAWN_SCHEMA: ToolSchema = {
+  name: PLAN_SPAWN_TOOL,
+  description:
+    '计划模式专用：派遣只读调研子代理。子代理只能读取、检索与查阅知识库，不能改文件、运行命令、使用浏览器/MCP 或再派遣；完成结果自动送达。不支持 profile_id、inline、模型或权限参数。',
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      prompt: { type: 'string', description: '完整调研任务（自包含：目标、范围、需要回答的问题）。' },
+      description: { type: 'string', description: '一行任务摘要，用于展示。' },
+    },
+    required: ['prompt'],
+  },
+}
+
 const CREATE_SCHEMA: ToolSchema = {
   name: 'create_subagent',
   description:
@@ -1666,9 +1821,23 @@ const PARENT_TOOL_SCHEMAS: ToolSchema[] = [
   WAIT_SCHEMA,
 ]
 
+/** Plan mode keeps research delegation and control, never execution dispatch. */
+const PLAN_PARENT_TOOL_SCHEMAS: ToolSchema[] = [
+  PLAN_SPAWN_SCHEMA,
+  TRACE_SCHEMA,
+  SEND_SCHEMA,
+  INTERRUPT_SCHEMA,
+  LIST_SCHEMA,
+  WAIT_SCHEMA,
+]
+
 const CHILD_TOOL_SCHEMAS: ToolSchema[] = [SEND_SCHEMA, TRACE_SCHEMA]
 
 /** Every capability tool name the subagent system can expose. */
 export function subagentCapabilityNames(): string[] {
-  return [...new Set([...PARENT_TOOL_SCHEMAS, ...CHILD_TOOL_SCHEMAS].map((schema) => schema.name))]
+  return [...new Set([
+    ...PARENT_TOOL_SCHEMAS,
+    ...PLAN_PARENT_TOOL_SCHEMAS,
+    ...CHILD_TOOL_SCHEMAS,
+  ].map((schema) => schema.name))]
 }

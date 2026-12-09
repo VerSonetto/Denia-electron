@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import 'toast.dart';
+
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
 
@@ -55,8 +57,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
       setState(() => _torch = !_torch);
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这台设备没有可用的闪光灯')));
+      showToast(context, '这台设备没有可用的闪光灯');
     }
   }
 

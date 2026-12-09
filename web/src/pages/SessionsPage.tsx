@@ -1379,6 +1379,15 @@ export default function SessionsPage({
                   onQuote={canQuote ? handleQuote : undefined}
                   onLoopContinue={handleLoopContinue}
                   onLinkChange={handleLinkChange}
+                  onUiPrompt={(text) => {
+                    // 只有编辑器可写时才回填:优化中/发送中的输入框属于只读态。
+                    if (!composerReady || inert || optimizing) return
+                    applyDraft(text)
+                  }}
+                  onUiChoose={(value) => {
+                    if (!composerReady || inert || optimizing) return
+                    applyDraft(value)
+                  }}
                 />
               </ErrorBoundary>
             ) : (

@@ -270,6 +270,34 @@
 
 /* ---- 密钥区 ---- */
 
+/* 多密钥列表:每行 = 名称 + 值;行间用细分隔线分组,不加卡片框(弹窗已经很重)。 */
+.keyRows {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.keyRowBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-l1);
+}
+
+.keyRowBlock:last-of-type {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.keyNameRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  gap: 8px;
+  align-items: center;
+}
+
 .keyValueWrap {
   display: flex;
   flex-direction: column;
