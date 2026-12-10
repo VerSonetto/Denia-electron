@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { assertRealInside, safeResolve, safeResolveReal } from '../core/paths.ts'
 import { isDirectory } from './http.ts'
 
 export function listDirectories(
@@ -71,8 +72,11 @@ export function listMentions(
 export function treeListing(root: string, dir: string): unknown {
   const base = path.resolve(root)
   if (!isDirectory(base)) throw new Error('项目路径不是目录')
-  const target = path.resolve(base, dir || '.')
-  if (!target.startsWith(base)) throw new Error('路径越出项目目录')
+  // `startsWith(base)` used to accept sibling roots such as
+  // `D:\project-evil` for base `D:\project`; safeResolve compares via
+  // path.relative and rejects backslash/drive/.. segments on Windows too.
+  const target = safeResolve(base, dir === '.' ? '' : dir)
+  assertRealInside(base, target)
   if (!isDirectory(target)) throw new Error('不是目录')
   const entries = fs
     .readdirSync(target, { withFileTypes: true })
@@ -91,8 +95,9 @@ export function treeListing(root: string, dir: string): unknown {
 
 export function projectFile(root: string, file: string): unknown {
   const base = path.resolve(root)
-  const target = path.resolve(base, file)
-  if (!target.startsWith(base)) throw new Error('路径越出项目目录')
+  // Lexical containment plus realpath: a symlink inside the project must not
+  // read a file outside it.
+  const target = safeResolveReal(base, file)
   const stat = fs.statSync(target)
   if (!stat.isFile()) throw new Error('不是文件')
   if (stat.size > 4 * 1024 * 1024) throw new Error('文件超过 4MB,无法预览')

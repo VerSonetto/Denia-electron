@@ -28,6 +28,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import zlib from 'node:zlib'
 
 import type { FileHistoryBackend } from '../tools/types.ts'
+import { safeJoin, assertSafeName } from '../core/paths.ts'
 import { errorMessage, isRecord } from '../core/util.ts'
 
 const INDEX_FILE = 'snapshots.json'
@@ -411,7 +412,7 @@ export class FileHistoryStore {
 
       // The session log is the authority: without it no rewind UI can ever
       // reach this history. Delete it whole (global blobs are swept below).
-      const sessionLog = path.join(this.home, 'sessions', sessionId, 'session.jsonl')
+      const sessionLog = safeJoin(this.home, 'sessions', sessionId, 'session.jsonl')
       const historyMtime = mtimeOf(this.snapshotsFile(sessionId)) || mtimeOf(dir)
       if (!fs.existsSync(sessionLog) && Date.now() - historyMtime > ORPHAN_DIR_GRACE_MS) {
         const bytes = directoryBytes(dir)
@@ -431,7 +432,7 @@ export class FileHistoryStore {
         continue
       }
       if (parsed.format === 0) {
-        const sessionDir = path.join(this.home, 'sessions', sessionId)
+        const sessionDir = safeJoin(this.home, 'sessions', sessionId)
         // A subagent has no user-message checkpoint, and a missing session was
         // deleted: both histories can never be referenced. A normal session
         // without an index gets a grace period in case an old writer is still
@@ -566,7 +567,9 @@ export class FileHistoryStore {
   }
 
   private dirFor(sessionId: string): string {
-    return path.join(this.root, sessionId)
+    // Session ids come from routes and from directory scans; never let one
+    // name escape the history root.
+    return path.join(this.root, assertSafeName(sessionId))
   }
 
   private snapshotsFile(sessionId: string): string {
@@ -1362,7 +1365,12 @@ function mtimeOf(file: string): number {
 
 /** First line of a session log; avoids reading a multi-megabyte event file. */
 function readSessionCwd(home: string, sessionId: string): string | null {
-  const file = path.join(home, 'sessions', sessionId, 'session.jsonl')
+  let file: string
+  try {
+    file = safeJoin(home, 'sessions', sessionId, 'session.jsonl')
+  } catch {
+    return null
+  }
   let fd: number | null = null
   try {
     fd = fs.openSync(file, 'r')

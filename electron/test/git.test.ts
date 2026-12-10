@@ -65,6 +65,35 @@ test('a non-repository directory is reported, not thrown', async () => {
   assert.deepEqual(status, { isRepository: false, entries: [] })
 })
 
+test('diff refuses files outside the repository (Windows and POSIX forms)', async () => {
+  const home = tempDir('denia-git-traversal-home-')
+  const webDir = tempDir('denia-git-traversal-web-')
+  const dir = repo()
+  const secretName = `denia-git-secret-${process.pid}-${Date.now()}.txt`
+  const secretPath = path.join(path.dirname(dir), secretName)
+  fs.writeFileSync(secretPath, 'outside-the-repository', 'utf8')
+  const host = await startHost({ home, webDir, port: 0, browser: null })
+  try {
+    for (const file of [`../${secretName}`, `..\\${secretName}`, path.join(dir, '..', secretName)]) {
+      const response = await fetch(
+        `${host.baseUrl}/api/git/diff?path=${encodeURIComponent(dir)}&file=${encodeURIComponent(file)}&source=unstaged`,
+      )
+      assert.equal(response.status, 400, file)
+      const text = await response.text()
+      assert.equal(text.includes('outside-the-repository'), false, file)
+    }
+
+    await assert.rejects(
+      () => gitDiff(dir, `../${secretName}`, 'unstaged'),
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && (error as { code: string }).code === 'git/bad-path',
+    )
+  } finally {
+    await host.close()
+    fs.rmSync(secretPath, { force: true })
+  }
+})
+
 test('the HTTP review surface exposes status and diff per project directory', async () => {
   const home = tempDir('denia-git-home-')
   const webDir = tempDir('denia-git-web-')

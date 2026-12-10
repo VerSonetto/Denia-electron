@@ -19,6 +19,7 @@ import type {
 } from '../core/wire.ts'
 import type { SubagentDescriptor } from '../subagents/types.ts'
 import { newSessionId } from '../core/util.ts'
+import { assertValidSessionId, isValidSessionId } from '../core/paths.ts'
 import { choiceOf, permissionStateFromEvents } from '../core/permission.ts'
 
 const SESSION_FORMAT_VERSION = 0
@@ -340,7 +341,9 @@ export class SessionStore {
   }
 
   private sessionDir(id: string): string {
-    return path.join(this.sessionsDir, id)
+    // Sessions are identified by randomUUID(); anything else (notably a
+    // decoded `..\..\victim`) must never be joined into the sessions root.
+    return path.join(this.sessionsDir, assertValidSessionId(id))
   }
 
   private logFile(id: string): string {
@@ -385,6 +388,7 @@ export class SessionStore {
   }
 
   header(id: string): SessionHeader | null {
+    if (!isValidSessionId(id)) return null
     const session = this.live.get(id)
     if (session) return session.header
     const file = this.logFile(id)
@@ -449,6 +453,7 @@ export class SessionStore {
     }
   }
   private load(id: string): LiveSession | null {
+    if (!isValidSessionId(id)) return null
     const existing = this.live.get(id)
     if (existing) {
       existing.touchedAt = Date.now()
@@ -724,6 +729,7 @@ export class SessionStore {
   }
 
   delete(id: string): boolean {
+    if (!isValidSessionId(id)) return false
     const dir = this.sessionDir(id)
     if (!fs.existsSync(dir)) return false
     const session = this.live.get(id)
@@ -740,6 +746,7 @@ export class SessionStore {
     const summaries: SessionSummary[] = []
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
+      if (!isValidSessionId(entry.name)) continue
       const summary = this.summaryOf(entry.name)
       if (summary) summaries.push(summary)
     }

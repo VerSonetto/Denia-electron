@@ -11,6 +11,7 @@ import type { KnowledgeRuntime } from '../../knowledge/runtime.ts'
 import { scheduleSessionTitle } from '../../agent/session-title.ts'
 import { findProvider, type AppConfig } from '../../config.ts'
 import { legacyModeOf, presetState, stateFromLegacy } from '../../core/permission.ts'
+import { isValidSessionId } from '../../core/paths.ts'
 import { errorMessage } from '../../core/util.ts'
 import type { ModelSelection, SessionHeader } from '../../core/wire.ts'
 import { GoalCommandError, GoalRuntime } from '../../goal/runtime.ts'
@@ -178,6 +179,13 @@ export async function handleSessionsApi(
     if (sessionMatch) {
       const sessionId = sessionMatch[1]!
       const rest = sessionMatch[2] ?? ''
+      // The pathname is decoded before matching, so a Windows-style
+      // `..\..\victim` arrives inside the `[^/]+` capture. Validate the id
+      // before it reaches any `path.join`.
+      if (!isValidSessionId(sessionId)) {
+        apiError(res, 400, 'session/invalid-id', '会话 ID 非法')
+        return
+      }
       if (!store.header(sessionId)) {
         apiError(res, 404, 'session/not-found', 'session not found')
         return
