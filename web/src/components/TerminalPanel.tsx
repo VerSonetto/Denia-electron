@@ -185,7 +185,7 @@ export function TerminalPanel({
 
     const size = lastSizeRef.current ?? { cols: 80, rows: 24 }
     createTerminal({ cwd, cols: size.cols, rows: size.rows })
-      .then(({ terminal }) => {
+      .then(({ terminal, ticket }) => {
         if (disposed) {
           // 组件已卸载:把刚建出来的进程关掉,不留孤儿。
           void closeTerminal(terminal.id).catch(() => {})
@@ -206,7 +206,7 @@ export function TerminalPanel({
           onError(message) {
             setError(message)
           },
-        })
+        }, ticket)
         connectionRef.current = connection
         // 连上后把当前尺寸同步一次(创建时的尺寸可能已经过期)。
         if (lastSizeRef.current) {

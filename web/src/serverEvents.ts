@@ -33,6 +33,7 @@ import {
   subscribePushDead,
 } from './pushChannel'
 import { POLL_HOLD_SEC, pollServerEvents } from './pushTransport'
+import { ensureLocalToken, withLocalToken } from './localToken'
 
 export type ServerEventType = string
 
@@ -77,7 +78,17 @@ function syncRunning(ids: string[] | undefined) {
 
 function openSse() {
   if (source || poll) return
-  const es = new EventSource('/api/events')
+  // EventSource cannot set request headers; wait for the bootstrap token so it
+  // can ride the query string. Remote clients resolve to '' and keep using the
+  // HttpOnly device cookie.
+  void ensureLocalToken().then(() => {
+    if (source || poll || refCount <= 0) return
+    startSse()
+  })
+}
+
+function startSse() {
+  const es = new EventSource(withLocalToken('/api/events'))
   source = es
   markPushAttempt()
   // 帧间静默是唯一可用的死信:半死链路不报错,只是不发数据。转发链路上正是这种

@@ -25,11 +25,24 @@ import type { AskBridge } from '../agent/ask.ts'
 import type { ApprovalBridge } from '../agent/gate.ts'
 import { createModelReviewer } from '../agent/reviewer.ts'
 import type { Reviewer } from '../agent/reviewer.ts'
-import { RemoteRuntime, decideAccess, isBlockedForRemote, type AccessDecision } from './remote.ts'
+import {
+  RemoteRuntime,
+  decideAccess,
+  isBlockedForRemote,
+  isLocalRequest,
+  type AccessDecision,
+} from './remote.ts'
+import {
+  createLocalToken,
+  isAllowedRequestOrigin,
+  localTokenCookie,
+  localTokenMatches,
+} from './auth.ts'
+import { serveProjectPreview } from './preview.ts'
 import { handleRemoteApi } from './remote-api.ts'
 import { QuickTunnel } from './quick-tunnel.ts'
 import { RelayService } from './relay-service.ts'
-import { consumeRelayProof } from './relay-provenance.ts'
+import { consumeRelayProof, hasRelayProvenance } from './relay-provenance.ts'
 import { Updater } from './update.ts'
 import {
   findProvider,
@@ -135,6 +148,14 @@ export interface Host {
   home: string
   port: number
   baseUrl: string
+  /**
+   * Per-process API token. Loopback requests must present it (header, cookie
+   * or query); it is injected into the local SPA and never handed to remote
+   * devices.
+   */
+  localToken: string
+  /** Capability embedded in project-preview URLs (sandboxed iframes). */
+  previewKey: string
   store: SessionStore
   driver: SessionDriver
   /** Cross-session token usage fold; the usage page reads it directly. */
@@ -152,6 +173,13 @@ export interface Host {
 
 export async function startHost(options: HostOptions = {}): Promise<Host> {
   const home = options.home ?? resolveHome()
+  // Local-console auth: loopback alone is not an identity (any website can
+  // reach 127.0.0.1 from the user's browser). The token is regenerated per
+  // launch and reaches only the local SPA through the same-origin bootstrap.
+  const localToken = createLocalToken()
+  // Separate capability for project previews: a sandboxed iframe has an opaque
+  // origin, so it can send neither the token header nor the SameSite cookie.
+  const previewKey = createLocalToken()
   // Launching GUI apps only makes sense for the machine the host runs on.
   const localOnly = isLoopbackHost(options.host ?? '127.0.0.1')
   fs.mkdirSync(home, { recursive: true })
@@ -162,6 +190,10 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     port: () => boundPort,
     bindHost: () => options.host ?? '127.0.0.1',
   })
+  // Only Denia's own local origins (and the configured public address) may
+  // issue browser requests. Origin-less local processes still need the token.
+  const requestOriginAllowed = (req: IncomingMessage): boolean =>
+    isAllowedRequestOrigin(req, { publicUrl: remote.readConfig().publicUrl })
   const sleepBlocker = options.sleepBlocker ?? { setActive: () => {} }
   const setSleepBlocked = (active: boolean): void => {
     try {
@@ -226,13 +258,32 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       rejectUpgrade(socket, 404, '未知的 WebSocket 端点')
       return
     }
-    const access = decideAccess(remote, req, { requireToken: true })
-    if (access.kind === 'unauthorized') {
-      rejectUpgrade(socket, 401, '需要先与宿主配对')
+    // Browsers always send Origin on WebSocket handshakes; a cross-site page
+    // must be rejected even before the token/ticket are inspected.
+    if (!requestOriginAllowed(req)) {
+      rejectUpgrade(socket, 403, '跨站 WebSocket 请求被拒绝')
       return
     }
-    if (access.kind !== 'local' && isBlockedForRemote(pathname)) {
+    const access = decideAccess(remote, req, {
+      requireToken: true,
+      localToken,
+      queryToken: url.searchParams.get('token'),
+    })
+    if (access.kind === 'unauthorized') {
+      rejectUpgrade(
+        socket,
+        401,
+        access.local ? '缺少本地 API 令牌' : '需要先与宿主配对',
+      )
+      return
+    }
+    if (access.kind === 'authorized' && isBlockedForRemote(pathname)) {
       rejectUpgrade(socket, 403, '该能力只能在宿主机器上使用')
+      return
+    }
+    // Capability bound to terminal creation; consumed on first upgrade.
+    if (!terminals.consumeTicket(id, url.searchParams.get('ticket'))) {
+      rejectUpgrade(socket, 403, '终端连接凭据无效或已使用')
       return
     }
     try {
@@ -486,29 +537,98 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     }
   })
 
+  /** Legacy preview URLs (no in-URL capability) need request-level auth. */
+  const legacyPreviewAuthorized = (req: IncomingMessage, url: URL): boolean => {
+    if (
+      !hasRelayProvenance(req) &&
+      isLocalRequest(req) &&
+      localTokenMatches(req, localToken, url.searchParams.get('token'))
+    ) {
+      return true
+    }
+    const header = req.headers.authorization
+    const value = Array.isArray(header) ? header[0] : header
+    const bearer = typeof value === 'string' && /^Bearer\s+(.+)$/i.test(value)
+      ? value.replace(/^Bearer\s+/i, '').trim()
+      : null
+    const token = bearer ?? remote.sessionTokenFromRequest(req)
+    return remote.authenticateToken(token) !== null
+  }
+
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const pathname = safeDecode(url.pathname)
     try {
       if (!pathname.startsWith('/api/')) {
         // 静态资源不设门:远程设备要能先把界面加载出来,才谈得上输入配对码。
-        serveStatic(req, res, webDir, pathname)
+        // 只有本机同源页面拿到注入的令牌与 cookie;远程页面永远拿不到。
+        const inject =
+          !hasRelayProvenance(req) &&
+          isLocalRequest(req) &&
+          requestOriginAllowed(req)
+        serveStatic(req, res, webDir, pathname, inject ? { token: localToken, previewKey } : null)
         return
       }
-      const access = decideAccess(remote, req, { requireToken: true })
-      // 只在宿主机上有意义的能力,远程来源一律拒绝 —— 不靠 UI 藏。
-      if (access.kind !== 'local' && isBlockedForRemote(pathname)) {
+      // Preview assets are loaded by a sandboxed iframe (opaque origin), so
+      // the capability inside the URL is their credential; legacy URLs fall
+      // back to request-level auth.
+      if (pathname.startsWith('/api/fs/preview/')) {
+        serveProjectPreview(req, res, pathname, {
+          previewKey,
+          authorizeLegacy: () => legacyPreviewAuthorized(req, url),
+        })
+        return
+      }
+      // Reject cross-site browser requests before reading any token: a page
+      // on https://example.com can otherwise POST to 127.0.0.1 freely.
+      if (!requestOriginAllowed(req)) {
+        apiError(res, 403, 'http/origin', '跨站请求被拒绝')
+        return
+      }
+      // Same-origin bootstrap for the SPA (also reachable through the Vite dev
+      // proxy). Never available to a remote or relayed request.
+      if (pathname === '/api/bootstrap') {
+        const method = req.method ?? 'GET'
+        if (method !== 'GET' && method !== 'POST') {
+          apiError(res, 405, 'http/method', '只支持 GET / POST')
+          return
+        }
+        if (hasRelayProvenance(req) || !isLocalRequest(req)) {
+          apiError(res, 403, 'local/bootstrap-only', '该端点只在宿主机器上可用')
+          return
+        }
+        res.setHeader('set-cookie', localTokenCookie(localToken))
+        json(res, 200, { token: localToken, previewKey })
+        return
+      }
+      const access = decideAccess(remote, req, {
+        requireToken: true,
+        localToken,
+        // EventSource cannot set headers and appends `?token=…`.
+        queryToken: url.searchParams.get('token'),
+      })
+      // 只在宿主机上有意义的能力,已认证远程来源一律拒绝 —— 不靠 UI 藏。
+      if (access.kind === 'authorized' && isBlockedForRemote(pathname)) {
         apiError(res, 403, 'remote/blocked', '该能力只能在宿主机器上使用')
         return
       }
       if (access.kind === 'unauthorized' && !REMOTE_PUBLIC_PATHS.has(pathname)) {
-        apiError(res, 401, 'remote/unauthorized', '需要先与宿主配对')
+        apiError(
+          res,
+          401,
+          access.local ? 'local/unauthorized' : 'remote/unauthorized',
+          access.local ? '缺少本地 API 令牌' : '需要先与宿主配对',
+        )
         return
       }
       await handleApi(req, res, pathname, url, access)
     } catch (error) {
-      if (!res.headersSent) apiError(res, 500, 'internal', errorMessage(error))
-      else if (!res.writableEnded) res.end()
+      if (!res.headersSent) {
+        const failure = error as { status?: unknown; code?: unknown }
+        const status = typeof failure.status === 'number' ? failure.status : 500
+        const code = typeof failure.code === 'string' ? failure.code : 'internal'
+        apiError(res, status, code, errorMessage(error))
+      } else if (!res.writableEnded) res.end()
     }
   }
 
@@ -677,6 +797,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       completions,
       goalStore,
       fileHistory,
+      previewKey,
       broadcast,
     }, req, res, pathname, url, method)) return
 
@@ -848,6 +969,8 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     home,
     port: actualPort,
     baseUrl: `http://${host}:${actualPort}`,
+    localToken,
+    previewKey,
     store,
     driver,
     usage,

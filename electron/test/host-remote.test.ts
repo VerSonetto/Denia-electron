@@ -37,7 +37,7 @@ async function freePort(): Promise<number> {
   return port
 }
 
-test('远程监听:本机免鉴权、远程需令牌、配对可兑换', async (t) => {
+test('远程监听:本机需本地令牌、远程需设备令牌、配对可兑换', async (t) => {
   const lan = lanIPv4()
   if (!lan) {
     t.skip('没有可用的局域网 IPv4 地址')
@@ -176,6 +176,26 @@ test('远程监听:本机免鉴权、远程需令牌、配对可兑换', async (
       headers: { authorization: `Bearer ${session.clientToken}` },
     })
     assert.equal(allowed.status, 200)
+
+    // 已配对设备也不能读宿主凭据(该能力在远程受限面内)。
+    const remoteCredentials = await fetch(`${remoteBase}/api/credentials?refs=TEST_KEY`, {
+      headers: { authorization: `Bearer ${session.clientToken}` },
+    })
+    assert.equal(remoteCredentials.status, 403)
+    const remoteCredentialValue = await fetch(
+      `${remoteBase}/api/credentials/TEST_KEY/value`,
+      { headers: { authorization: `Bearer ${session.clientToken}` } },
+    )
+    assert.equal(remoteCredentialValue.status, 403)
+
+    // Origin 不是宿主自己的远程页面时,即使持有设备令牌也拒绝。
+    const crossSite = await fetch(`${remoteBase}/api/sessions`, {
+      headers: {
+        authorization: `Bearer ${session.clientToken}`,
+        origin: 'https://example.com',
+      },
+    })
+    assert.equal(crossSite.status, 403)
 
     // A paired device can refresh relay candidates; an anonymous caller cannot.
     const pairedStatus = (await (await fetch(`${remoteBase}/api/remote/status`, {

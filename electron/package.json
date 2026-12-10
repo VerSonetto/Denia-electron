@@ -9,7 +9,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test",
+    "test": "node --import ./test/helpers/host-auth.ts --test test",
     "start": "node scripts/build.mjs && electron .",
     "dev": "node scripts/dev.mjs",
     "dist": "node scripts/fetch-cloudflared.mjs && node scripts/build.mjs && electron-builder --win nsis --publish never"

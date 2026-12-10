@@ -23,7 +23,25 @@ import fs from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 
+import { tokensEqual } from './auth.ts'
+
 const PREVIEW_PREFIX = '/api/fs/preview/'
+
+export interface PreviewAuth {
+  /**
+   * Per-process capability embedded in the preview URL. The iframe is
+   * sandboxed (opaque origin), so it cannot send the API token header or the
+   * SameSite cookie; the unguessable path capability is what authenticates
+   * every document and relative subresource request.
+   */
+  previewKey: string
+  /**
+   * Legacy URLs (project path only) carry no capability. They are accepted
+   * only when the request itself is authenticated (local token or paired
+   * device), which keeps older clients working without leaving the route open.
+   */
+  authorizeLegacy: () => boolean
+}
 
 /** Browser assets can be much larger than source files; videos still stream/range. */
 const PREVIEW_MAX_BYTES = 128 * 1024 * 1024
@@ -59,6 +77,7 @@ export function serveProjectPreview(
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
+  auth: PreviewAuth,
 ): void {
   const method = req.method ?? 'GET'
   if (method !== 'GET' && method !== 'HEAD') {
@@ -75,9 +94,10 @@ export function serveProjectPreview(
 
   let root: string
   try {
-    root = decodePreviewRoot(split.rootToken)
+    root = decodePreviewRoot(split.rootToken, auth)
   } catch (error) {
-    previewError(res, 400, errorMessage(error))
+    const failure = error as PreviewFailure
+    previewError(res, failure.status ?? 400, errorMessage(error))
     return
   }
 
@@ -182,23 +202,41 @@ function splitPreviewPath(pathname: string): PreviewSplit | null {
   return { rootToken, file }
 }
 
-/** Decode the base64url project root from the URL's first segment. */
-function decodePreviewRoot(token: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error('项目标识无效')
+/**
+ * Decode the base64url payload from the URL's first segment.
+ *
+ * New clients encode `<previewKey>\n<project root>`; the key authenticates
+ * every relative asset request even though the sandboxed iframe sends neither
+ * a cookie nor an Authorization header. Old clients encode only the project
+ * root and must prove their identity on this request instead.
+ */
+function decodePreviewRoot(token: string, auth: PreviewAuth): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) throw previewFailure(400, '项目标识无效')
   let decoded: string
   try {
     decoded = Buffer.from(token, 'base64url').toString('utf8')
   } catch {
-    throw new Error('项目标识无法解码')
+    throw previewFailure(400, '项目标识无法解码')
   }
-  if (decoded === '' || decoded.includes('\u0000')) throw new Error('项目标识无效')
+  let projectPath = decoded
+  const newline = decoded.indexOf('\n')
+  if (newline >= 0) {
+    const key = decoded.slice(0, newline)
+    projectPath = decoded.slice(newline + 1)
+    if (!tokensEqual(key, auth.previewKey)) {
+      throw previewFailure(403, '预览凭据无效')
+    }
+  } else if (!auth.authorizeLegacy()) {
+    throw previewFailure(401, '预览需要凭据')
+  }
+  if (projectPath === '' || projectPath.includes('\u0000')) throw previewFailure(400, '项目标识无效')
   let real: string
   try {
-    real = fs.realpathSync(path.resolve(decoded))
+    real = fs.realpathSync(path.resolve(projectPath))
   } catch {
-    throw new Error('项目目录不存在')
+    throw previewFailure(404, '项目目录不存在')
   }
-  if (!fs.statSync(real).isDirectory()) throw new Error('项目路径不是目录')
+  if (!fs.statSync(real).isDirectory()) throw previewFailure(400, '项目路径不是目录')
   return real
 }
 

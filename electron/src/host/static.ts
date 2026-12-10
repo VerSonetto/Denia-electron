@@ -2,21 +2,33 @@ import fs from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 
+import { UnsafePathError, safeResolve } from '../core/paths.ts'
+import { localTokenCookie } from './auth.ts'
 import { isDirectory, mimeOf } from './http.ts'
 
+export interface StaticInjection {
+  token: string
+  previewKey: string
+}
+
 /**
- * 静态资源下发。
+ * Static asset delivery.
  *
- * 构建期已经给每个文本产物旁挂了 `.br` / `.gz`（wq11 Brotli，控制台主包
- * 4.7 MB → 0.74 MB），这里只按 `Accept-Encoding` 选现成实体发出去：
- * 运行时零压缩 CPU。不这么做的话，每次启动都要把未压缩的主包从本机 HTTP
- * 搬进渲染进程，多出的几 MB 传输与解析全落在启动的关键路径上。
+ * Build output already ships `.br` / `.gz` sidecars (wq11 Brotli, console main
+ * bundle 4.7 MB → 0.74 MB); this only picks the ready-made entity that matches
+ * `Accept-Encoding`, so serving costs no compression CPU at runtime.
+ *
+ * When `injection` is set the request came from the local console: index.html
+ * gets the per-process API token and preview capability inline, plus the
+ * SameSite=Strict cookie used by EventSource and WebSocket handshakes (which
+ * cannot set request headers). Remote devices never receive either.
  */
 export function serveStatic(
   req: IncomingMessage,
   res: ServerResponse,
   webDir: string,
   pathname: string,
+  injection: StaticInjection | null = null,
 ): void {
   if (!isDirectory(webDir)) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
@@ -25,12 +37,13 @@ export function serveStatic(
     )
     return
   }
-  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
-  const resolved = path.resolve(webDir, relative)
   const webRoot = path.resolve(webDir)
-  const inside = resolved === webRoot || resolved.startsWith(webRoot + path.sep)
-  let file = inside ? resolved : webRoot
-  if (!inside) {
+  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
+  let file: string
+  try {
+    file = safeResolve(webRoot, relative)
+  } catch (error) {
+    if (!(error instanceof UnsafePathError)) throw error
     res.writeHead(403)
     res.end('forbidden')
     return
@@ -49,6 +62,12 @@ export function serveStatic(
       return
     }
   }
+  // Injected HTML cannot be served from a precompressed sidecar and must not
+  // be cached with a stale token; read it as text instead of streaming.
+  if (injection && path.basename(file) === 'index.html') {
+    serveInjectedIndex(res, file, injection)
+    return
+  }
   const precompressed = precompressedFor(req, file)
   const target = precompressed ?? file
   res.writeHead(200, {
@@ -59,6 +78,37 @@ export function serveStatic(
       : { 'content-encoding': precompressed.endsWith('.br') ? 'br' : 'gzip', vary: 'Accept-Encoding' }),
   })
   fs.createReadStream(target).pipe(res)
+}
+
+function serveInjectedIndex(
+  res: ServerResponse,
+  file: string,
+  injection: StaticInjection,
+): void {
+  let html: string
+  try {
+    html = fs.readFileSync(file, 'utf8')
+  } catch {
+    res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end('index.html unreadable')
+    return
+  }
+  const script =
+    '<script>' +
+    `window.__DENIA_LOCAL_TOKEN__=${JSON.stringify(injection.token)};` +
+    `window.__DENIA_PREVIEW_KEY__=${JSON.stringify(injection.previewKey)};` +
+    '</script>'
+  html = /<\/head>/i.test(html)
+    ? html.replace(/<\/head>/i, `${script}</head>`)
+    : script + html
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-cache',
+    'content-length': Buffer.byteLength(html),
+    'set-cookie': localTokenCookie(injection.token),
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(html)
 }
 
 /**

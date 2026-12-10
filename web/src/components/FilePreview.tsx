@@ -40,9 +40,10 @@
  * 都能显示；对话流不传这个回调，仍只允许远端 HTTP(S) 图片。
  */
 
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { t } from '../i18n'
 import * as api from '../api'
+import { ensurePreviewKey, getPreviewKey } from '../localToken'
 import { MarkdownText } from '../markdown/MarkdownText'
 import type { MarkdownLabels } from '../markdown/render'
 import './FilePreview.css'
@@ -75,14 +76,36 @@ export interface FilePreviewProps {
 
 export function FilePreview({ projectPath, file, name, content }: FilePreviewProps) {
   const kind = previewKindOf(name)
+  // Preview assets live behind a per-process capability (the sandboxed iframe
+  // has an opaque origin, so neither the token header nor the cookie is sent).
+  // Production injects it; dev and remote clients fetch it once here.
+  const [previewKey, setPreviewKey] = useState(() => getPreviewKey())
+  useEffect(() => {
+    if (previewKey) return
+    let alive = true
+    void ensurePreviewKey()
+      .then((key) => {
+        if (alive && key) setPreviewKey(key)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [previewKey])
   // Markdown 标签必须是引用稳定的对象，否则 MarkdownText 的渲染缓存
   // 会在每次父组件重渲染时被丢弃。
   const labels = useMemo<MarkdownLabels>(
     () => ({ code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes') }),
     [],
   )
-  const previewBase = useMemo(() => api.projectPreviewUrl(projectPath, file), [projectPath, file])
-  const projectBase = useMemo(() => api.projectPreviewUrl(projectPath, ''), [projectPath])
+  const previewBase = useMemo(
+    () => api.projectPreviewUrl(projectPath, file, previewKey),
+    [projectPath, file, previewKey],
+  )
+  const projectBase = useMemo(
+    () => api.projectPreviewUrl(projectPath, '', previewKey),
+    [projectPath, previewKey],
+  )
   const resolveImageUrl = useCallback(
     (raw: string): string | undefined => {
       // Inline raster/SVG images are already self-contained; an <img> context
@@ -116,7 +139,7 @@ export function FilePreview({ projectPath, file, name, content }: FilePreviewPro
       <iframe
         className="file-preview-frame"
         title={name}
-        src={api.projectPreviewUrl(projectPath, file)}
+        src={previewBase}
         sandbox="allow-popups"
         referrerPolicy="no-referrer"
       />

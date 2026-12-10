@@ -6,7 +6,8 @@
  * `api.ts` 顶层 import 了 `serverEvents.ts`(它的 `subscribeEvents` 走全局汇聚)。
  * 若这里再从 `api.ts` 取 poll 接口,就成了 serverEvents → api → serverEvents 的
  * 模块环:两边都只在函数里延迟调用,运行时未必炸,但打包顺序一变就可能拿到
- * undefined。这个模块**不 import 任何本项目模块**,环就断在这里。
+ * undefined。这个模块因此只 import 零依赖的 `localToken`(本地 API 令牌),
+ * 不碰 `api.ts` / `serverEvents.ts`,环就断在这里。
  *
  * ## 为什么返回结果对象而不是抛异常
  *
@@ -14,6 +15,8 @@
  * 静默丢弃)、网络错误(退避重试)。用异常就得跨模块判 `ApiError.status`,或再
  * 造一个错误类型;把 status 直接带回来最省事,也最不容易误判成"该重试"。
  */
+
+import { ensureLocalToken, localTokenHeaders } from './localToken'
 
 /** 服务端 `/api/events/poll` 的一批全局事件。 */
 export interface ServerEventBatch {
@@ -72,7 +75,11 @@ async function pollOnce<T>(
   else signal.addEventListener('abort', onOuterAbort, { once: true })
   const watchdog = setTimeout(() => local.abort(), holdTimeoutMs(holdSec))
   try {
-    const response = await fetch(url, { signal: local.signal })
+    await ensureLocalToken()
+    const response = await fetch(url, {
+      signal: local.signal,
+      headers: localTokenHeaders(),
+    })
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       return { kind: 'status', status: response.status }

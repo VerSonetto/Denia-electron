@@ -6,6 +6,19 @@ import type { ApprovalAnswer } from '../agent/gate.ts'
 import type { ImageData, QuotedContext } from '../core/wire.ts'
 import { isRecord } from '../core/util.ts'
 
+/** An HTTP-shaped failure thrown from a route helper (status survives the catch). */
+export class HttpError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'HttpError'
+    this.status = status
+    this.code = code
+  }
+}
+
 export function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -25,21 +38,43 @@ export function apiError(
   json(res, status, { error: { code, message } })
 }
 
+function isJsonContentType(req: IncomingMessage): boolean {
+  const raw = req.headers['content-type']
+  const value = Array.isArray(raw) ? raw[0] : raw
+  const media = (value ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+  return media === 'application/json' || media.endsWith('+json')
+}
+
 export async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  // A cross-site "simple request" can only send text/plain (or form data)
+  // without a CORS preflight. Requiring JSON whenever a body is present makes
+  // that bypass fail before the body is parsed. Requests with no body at all
+  // (cancel/compact style POSTs) keep working without a header.
+  const declaredLength = Number(req.headers['content-length'] ?? '0')
+  const hasBody = (Number.isFinite(declaredLength) && declaredLength > 0) ||
+    req.headers['transfer-encoding'] !== undefined
+  if (hasBody && !isJsonContentType(req)) {
+    throw new HttpError(415, 'http/unsupported-media-type', '请求体必须是 application/json')
+  }
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     const buffer = chunk as Buffer
     size += buffer.length
-    if (size > 64 * 1024 * 1024) throw new Error('请求体超过 64MB 上限')
+    if (size > 64 * 1024 * 1024) throw new HttpError(413, 'http/body-too-large', '请求体超过 64MB 上限')
     chunks.push(buffer)
   }
   if (chunks.length === 0) return {}
   const text = Buffer.concat(chunks).toString('utf8')
   if (text.trim() === '') return {}
-  const parsed = JSON.parse(text) as unknown
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text) as unknown
+  } catch {
+    throw new HttpError(400, 'http/bad-json', '请求体不是合法 JSON')
+  }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('请求体必须是 JSON 对象')
+    throw new HttpError(400, 'http/bad-json', '请求体必须是 JSON 对象')
   }
   return parsed as Record<string, unknown>
 }
