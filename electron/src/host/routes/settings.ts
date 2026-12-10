@@ -7,6 +7,7 @@ import {
   credentialInfo,
   loadConfig,
   loadCredentialRefs,
+  loadSettings,
   saveSettingsNamespace,
   setCredential,
   settingsDescribe,
@@ -27,6 +28,8 @@ export interface SettingsApiContext {
   describedToolNames: () => string[]
   reloadMcp: () => Promise<void>
   broadcast: (event: { type: string; [key: string]: unknown }) => void
+  /** 远程设备读设置时不返回本机绝对路径。 */
+  remote?: boolean
 }
 
 export async function handleSettingsApi(
@@ -38,7 +41,7 @@ export async function handleSettingsApi(
   method: string,
 ): Promise<boolean> {
   if (pathname === '/api/settings' && method === 'GET') {
-    json(res, 200, settingsDescribe(ctx.home, ctx.config()))
+    json(res, 200, settingsDescribe(ctx.home, ctx.config(), { remote: ctx.remote === true }))
     return true
   }
   const settingsMatch = /^\/api\/settings\/(.+)$/.exec(pathname)
@@ -57,7 +60,17 @@ export async function handleSettingsApi(
         return true
       }
     }
-    saveSettingsNamespace(ctx.home, ns, body.value)
+    // The describe endpoint strips secrets, so a client editing one route
+    // sends the namespace back without them. Carry the stored values over for
+    // providers/servers that still exist instead of destroying inline keys.
+    const previous = loadSettings(ctx.home)?.[ns]
+    const value =
+      ns === 'llm-openai'
+        ? preserveLlmSecrets(previous, body.value)
+        : ns === 'mcp'
+          ? preserveMcpSecrets(previous, body.value)
+          : body.value
+    saveSettingsNamespace(ctx.home, ns, value)
     ctx.setConfig(loadConfig(ctx.home))
     if (ns === 'subagent-policy') {
       ctx.subagents.setConcurrencyLimit(subagentPolicyConcurrency(ctx.home))
@@ -79,11 +92,17 @@ export async function handleSettingsApi(
     return true
   }
   // 本机桌面应用:凭据存在本机明文 YAML,读取回显供设置界面查看/编辑。
+  // 只允许 provider 配置里声明过的引用名;任意 process.env 名与任意
+  // .credentials.yaml 键都不能借这个接口探测/读取。
   const credentialValueMatch = /^\/api\/credentials\/(.+)\/value$/.exec(pathname)
   if (credentialValueMatch && method === 'GET') {
     const ref = safeDecode(credentialValueMatch[1]!)
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ref)) {
       apiError(res, 400, 'credential/invalid', '凭据引用名非法')
+      return true
+    }
+    if (!declaredCredentialRefs(ctx.config()).has(ref)) {
+      apiError(res, 404, 'credential/not-found', '该凭据引用未被任何模型提供商声明')
       return true
     }
     const value = process.env[ref]?.trim() || loadCredentialRefs(ctx.home)[ref]?.trim() || ''
@@ -137,6 +156,102 @@ export async function handleSettingsApi(
   }
 
   return false
+}
+
+/** References a provider actually declares; anything else is not readable. */
+function declaredCredentialRefs(config: AppConfig): Set<string> {
+  const refs = new Set<string>()
+  for (const provider of config.providers) {
+    if (typeof provider.apiKeyEnv === 'string' && provider.apiKeyEnv.trim() !== '') {
+      refs.add(provider.apiKeyEnv.trim())
+    }
+  }
+  return refs
+}
+
+/**
+ * `settingsDescribe` omits inline provider secrets, so an edit round-trip must
+ * put them back. Deleted providers are not resurrected.
+ */
+function preserveLlmSecrets(previous: unknown, next: unknown): unknown {
+  if (
+    !isRecord(previous) ||
+    !isRecord(next) ||
+    !isRecord(previous.providers) ||
+    !isRecord(next.providers)
+  ) {
+    return next
+  }
+  const providers: Record<string, unknown> = {}
+  for (const [id, profile] of Object.entries(next.providers)) {
+    if (!isRecord(profile)) {
+      providers[id] = profile
+      continue
+    }
+    const before = previous.providers[id]
+    const merged: Record<string, unknown> = { ...profile }
+    if (isRecord(before)) {
+      if (!('apiKey' in merged) && typeof before.apiKey === 'string') {
+        merged.apiKey = before.apiKey
+      }
+      const beforeKeys = Array.isArray(before.keys) ? before.keys : null
+      if (beforeKeys) {
+        const incoming: unknown[] = Array.isArray(merged.keys) ? merged.keys : []
+        merged.keys = incoming.map((entry, index) => {
+          if (!isRecord(entry)) return entry
+          const ref = typeof entry.apiKeyEnv === 'string' ? entry.apiKeyEnv : undefined
+          const match = ref
+            ? beforeKeys.find(
+                (candidate) => isRecord(candidate) && candidate.apiKeyEnv === ref,
+              )
+            : beforeKeys[index]
+          if (isRecord(match) && !('apiKey' in entry) && typeof match.apiKey === 'string') {
+            return { ...entry, apiKey: match.apiKey }
+          }
+          return entry
+        })
+      }
+    }
+    providers[id] = merged
+  }
+  return { ...next, providers }
+}
+
+/** Same round-trip protection for MCP env/header values (matched by server id). */
+function preserveMcpSecrets(previous: unknown, next: unknown): unknown {
+  if (
+    !isRecord(previous) ||
+    !isRecord(next) ||
+    !Array.isArray(previous.servers) ||
+    !Array.isArray(next.servers)
+  ) {
+    return next
+  }
+  const before = new Map<string, Record<string, unknown>>()
+  for (const server of previous.servers) {
+    if (isRecord(server) && typeof server.id === 'string') before.set(server.id, server)
+  }
+  return {
+    ...next,
+    servers: next.servers.map((server) => {
+      if (!isRecord(server) || typeof server.id !== 'string') return server
+      const old = before.get(server.id)
+      if (!old) return server
+      const copy: Record<string, unknown> = { ...server }
+      for (const field of ['env', 'headers'] as const) {
+        const incoming = server[field]
+        const stored = old[field]
+        if (!isRecord(incoming) || !isRecord(stored)) continue
+        copy[field] = Object.fromEntries(
+          Object.entries(incoming).map(([key, value]) => [
+            key,
+            value === '' && typeof stored[key] === 'string' ? stored[key] : value,
+          ]),
+        )
+      }
+      return copy
+    }),
+  }
 }
 
 function errorMessage(error: unknown): string {

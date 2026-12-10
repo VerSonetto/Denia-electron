@@ -409,8 +409,94 @@ function mcpSecretsOf(value: unknown): { path: string[]; set: boolean }[] {
   return out
 }
 
+/** Secret metadata for provider profiles (values themselves never leave). */
+function llmSecretsOf(value: unknown): { path: string[]; set: boolean }[] {
+  if (!isRecord(value) || !isRecord(value.providers)) return []
+  const out: { path: string[]; set: boolean }[] = []
+  for (const [id, raw] of Object.entries(value.providers)) {
+    if (!isRecord(raw)) continue
+    if (typeof raw.apiKey === 'string' && raw.apiKey.trim() !== '') {
+      out.push({ path: ['providers', id, 'apiKey'], set: true })
+    }
+    if (Array.isArray(raw.keys)) {
+      raw.keys.forEach((entry, index) => {
+        if (isRecord(entry) && typeof entry.apiKey === 'string' && entry.apiKey.trim() !== '') {
+          out.push({ path: ['providers', id, 'keys', String(index), 'apiKey'], set: true })
+        }
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Strip runtime-resolved plaintext from a provider profile.
+ *
+ * `apiKey` and `keys[].apiKey` are resolved from the credential chain at load
+ * time; they must never travel over HTTP. Reference names (`apiKeyEnv`, key
+ * `ref`) are not secrets and stay, so the UI can keep editing the route.
+ */
+function redactProviderProfile(value: unknown): unknown {
+  if (!isRecord(value)) return value
+  const next: Record<string, unknown> = { ...value }
+  delete next.apiKey
+  if (Array.isArray(next.keys)) {
+    next.keys = next.keys.map((entry) => {
+      if (!isRecord(entry)) return entry
+      const copy: Record<string, unknown> = { ...entry }
+      delete copy.apiKey
+      return copy
+    })
+  }
+  return next
+}
+
+/** Redact the `llm-openai` namespace: inline provider keys and key-slot values. */
+function redactLlmNamespace(value: unknown): unknown {
+  if (!isRecord(value) || !isRecord(value.providers)) return value
+  const providers: Record<string, unknown> = {}
+  for (const [id, profile] of Object.entries(value.providers)) {
+    providers[id] = redactProviderProfile(profile)
+  }
+  return { ...value, providers }
+}
+
+/** MCP env/header values are credentials; expose only their names. */
+function redactMcpNamespace(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.servers)) return value
+  return {
+    ...value,
+    servers: value.servers.map((entry) => {
+      if (!isRecord(entry)) return entry
+      const next: Record<string, unknown> = { ...entry }
+      if (isRecord(entry.env)) {
+        next.env = Object.fromEntries(Object.keys(entry.env).map((key) => [key, '']))
+      }
+      if (isRecord(entry.headers)) {
+        next.headers = Object.fromEntries(Object.keys(entry.headers).map((key) => [key, '']))
+      }
+      return next
+    }),
+  }
+}
+
+function redactSettingsValue(ns: string, value: unknown): unknown {
+  if (ns === 'llm-openai') return redactLlmNamespace(value)
+  if (ns === 'mcp') return redactMcpNamespace(value)
+  return value
+}
+
+export interface SettingsDescribeOptions {
+  /** Remote callers must not learn host absolute paths or secret values. */
+  remote?: boolean
+}
+
 /** Settings namespace shape the web UI renders (`SettingsDescribe`). */
-export function settingsDescribe(home: string, config: AppConfig) {
+export function settingsDescribe(
+  home: string,
+  config: AppConfig,
+  options: SettingsDescribeOptions = {},
+) {
   const document = loadSettings(home)
   const namespaces: {
     ns: string
@@ -424,10 +510,15 @@ export function settingsDescribe(home: string, config: AppConfig) {
       if (document[ns] === undefined) continue
       namespaces.push({
         ns,
-        value: document[ns],
+        value: redactSettingsValue(ns, document[ns]),
         revision: 1,
         applies: ns === 'llm-openai' ? 'restart' : 'live',
-        secrets: ns === 'mcp' ? mcpSecretsOf(document[ns]) : [],
+        secrets:
+          ns === 'mcp'
+            ? mcpSecretsOf(document[ns])
+            : ns === 'llm-openai'
+              ? llmSecretsOf(document[ns])
+              : [],
       })
     }
   }
@@ -436,7 +527,7 @@ export function settingsDescribe(home: string, config: AppConfig) {
       const { apiKey, ...visible } = provider
       namespaces.push({
         ns: `llm-openai/${provider.id}`,
-        value: visible,
+        value: redactProviderProfile(visible),
         revision: 1,
         applies: 'restart',
         secrets: [
@@ -448,7 +539,7 @@ export function settingsDescribe(home: string, config: AppConfig) {
   }
   return {
     writable: true,
-    documentPath: settingsPath(home),
+    ...(options.remote ? {} : { documentPath: settingsPath(home) }),
     namespaces,
   }
 }

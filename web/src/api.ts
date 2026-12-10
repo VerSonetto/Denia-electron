@@ -230,14 +230,6 @@ export function setCredential(reference: string, value: string): Promise<unknown
   })
 }
 
-/** 读取已存凭据的明文本机回显;未配置返回空串。 */
-export async function getCredentialValue(reference: string): Promise<string> {
-  const data = await http<{ value: string }>(
-    `/api/credentials/${encodeURIComponent(reference)}/value`,
-  )
-  return data.value
-}
-
 export function unsetCredential(reference: string): Promise<unknown> {
   return http(`/api/credentials/${encodeURIComponent(reference)}`, { method: 'DELETE' })
 }

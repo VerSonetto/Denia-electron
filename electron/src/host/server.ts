@@ -819,6 +819,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       describedToolNames,
       reloadMcp,
       broadcast,
+      remote: access.kind !== 'local',
     }, req, res, pathname, url, method)) return
 
     // —— system prompt / rules ——
