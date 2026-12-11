@@ -6,90 +6,92 @@
  * 主列上沿 —— 拖拽/双击最大化的区域也只在主列上方,侧栏顶部的品牌区
  * 保持可点。
  *
- * 浏览器形态不渲染(组件返回 null),窄屏也不渲染(手机端有自己的顶栏)。
+ * 浏览器形态不渲染(组件返回 null)。Electron 无边框窗口在**所有宽度**下
+ * 都显示它:720–820px 会切到移动布局,而移动顶栏不提供窗口控制与拖动区 ——
+ * 若在这里把它藏起来,用户就再也不能拖动、最小化、最大化或关闭窗口。
  */
 .desktop-titlebar {
   display: none;
 }
 
-@media (min-width: 821px) {
-  .desktop-titlebar {
-    display: flex;
-    align-items: stretch;
-    flex: none;
-    height: 38px;
-    /* 与聊天头部及内容区共用底色。 */
-    background: var(--bg-base);
-    border-bottom: 1px solid var(--border-l1);
-    color: var(--label-secondary);
-    user-select: none;
-  }
+/* Electron 壳:窗口控制是唯一入口,与视口宽度无关。特异性高于基础态,
+   不依赖 min-width 媒体查询,所以窄到 720px(minWidth)时仍然生效。 */
+.desktop-titlebar[data-shell='electron'] {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  height: 38px;
+  /* 与聊天头部及内容区共用底色。 */
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border-l1);
+  color: var(--label-secondary);
+  user-select: none;
+}
 
-  /* 拖动区:吃掉除窗口按钮以外的全部宽度。不放文字 —— 品牌在侧栏顶部,
-     会话标题在下方 session-header,这里再写一遍就是重复。 */
-  .desktop-titlebar-drag {
-    display: flex;
-    align-items: center;
-    flex: 1;
-    min-width: 0;
-    padding-left: 16px;
-    cursor: default;
-  }
+/* 拖动区:吃掉除窗口按钮以外的全部宽度。不放文字 —— 品牌在侧栏顶部,
+   会话标题在下方 session-header,这里再写一遍就是重复。 */
+.desktop-titlebar-drag {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding-left: 16px;
+  cursor: default;
+}
 
-  /* Electron 的无边框窗口用 Chromium 的 app-region 拖动。 */
-  .desktop-titlebar[data-shell='electron'] .desktop-titlebar-drag {
-    -webkit-app-region: drag;
-  }
+/* Electron 的无边框窗口用 Chromium 的 app-region 拖动。 */
+.desktop-titlebar[data-shell='electron'] .desktop-titlebar-drag {
+  -webkit-app-region: drag;
+}
 
-  .desktop-titlebar[data-shell='electron'] .desktop-titlebar-actions {
-    -webkit-app-region: no-drag;
-  }
+.desktop-titlebar[data-shell='electron'] .desktop-titlebar-actions {
+  -webkit-app-region: no-drag;
+}
 
-  .desktop-titlebar-actions {
-    display: flex;
-    flex: none;
-    align-items: stretch;
-  }
+.desktop-titlebar-actions {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+}
 
-  .desktop-window-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 46px;
-    /* 跟随标题栏的**内容盒**,不写死像素:`.desktop-titlebar` 是
-       `height: 38px` + 1px 下边框,而全局 `box-sizing: border-box` 意味着带子的
-       可见高度只有 37px。按钮写 `height: 38px` 就比带子多出那 1px,且因为有确定
-       高度而不参与 `align-items: stretch`,从顶部起画 —— 三颗图形整体下沉 0.5px。
-       彼此仍然齐,所以比图标错位更隐蔽。 */
-    height: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--label-secondary);
-    cursor: pointer;
-    transition: background-color 150ms var(--ease), color 150ms var(--ease);
-  }
+.desktop-window-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  /* 跟随标题栏的**内容盒**,不写死像素:`.desktop-titlebar` 是
+     `height: 38px` + 1px 下边框,而全局 `box-sizing: border-box` 意味着带子的
+     可见高度只有 37px。按钮写 `height: 38px` 就比带子多出那 1px,且因为有确定
+     高度而不参与 `align-items: stretch`,从顶部起画 —— 三颗图形整体下沉 0.5px。
+     彼此仍然齐,所以比图标错位更隐蔽。 */
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--label-secondary);
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+}
 
-  .desktop-window-btn:hover {
-    background: var(--hover-fill);
-    color: var(--label-primary);
-  }
+.desktop-window-btn:hover {
+  background: var(--hover-fill);
+  color: var(--label-primary);
+}
 
-  .desktop-window-btn:active {
-    background: var(--active-fill);
-  }
+.desktop-window-btn:active {
+  background: var(--active-fill);
+}
 
-  .desktop-window-btn.close:hover {
-    background: #c93c3c;
-    color: #fff;
-  }
+.desktop-window-btn.close:hover {
+  background: #c93c3c;
+  color: #fff;
+}
 
-  .desktop-window-btn:focus-visible {
-    position: relative;
-    z-index: 1;
-    outline: 2px solid var(--accent);
-    outline-offset: -3px;
-  }
+.desktop-window-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
 }
 
 /* ---------- shell: sidebar + center column ---------- */

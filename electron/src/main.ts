@@ -12,6 +12,7 @@ import type { WebContents } from 'electron'
 
 import { startHost } from './host/server.ts'
 import { attachDesktopPet } from './desktop-pet/controller.ts'
+import { isExternalNavigationAllowed, isSameOriginNavigation } from './navigation.ts'
 
 // Windows 按 AppUserModelID 归属窗口和任务栏图标。这个 ID 必须与安装器写进
 // 开始菜单快捷方式的那个一致,而且要在任何窗口创建之前设好,否则任务栏和
@@ -61,6 +62,13 @@ const SPLASH_ANIMATION_MS = 1800
 
 let mainWindow: BrowserWindow | null = null
 let closing = false
+/**
+ * Origin the main window may navigate itself to. The splash page is loaded
+ * programmatically (which never emits `will-navigate`) and this stays empty
+ * until the host URL is known; renderer-initiated navigation is denied until
+ * then, and afterwards only the console's own origin is trusted.
+ */
+let consoleOrigin = ''
 
 function appIcon(): string {
   // 打包后由 extraResources 放到 resources/icon.ico;开发模式直接用构建资源。
@@ -161,9 +169,24 @@ async function createWindow(url: string, onLoaded?: () => void): Promise<Browser
   window.on('maximize', () => sendMaximized(true))
   window.on('unmaximize', () => sendMaximized(false))
   window.once('ready-to-show', () => window.show())
-  window.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:\/\//i.test(target)) void shell.openExternal(target)
+  const contents = window.webContents
+  // External links (including mailto:) leave through the OS; the window
+  // itself never opens a second renderer. Only schemes that cannot execute
+  // script or launch local content are handed to `shell.openExternal`.
+  contents.setWindowOpenHandler(({ url: target }) => {
+    if (isExternalNavigationAllowed(target)) void shell.openExternal(target)
     return { action: 'deny' }
+  })
+  // The console is a local SPA: keep the main frame on its own origin. This
+  // also covers in-window links without target="_blank" and server redirects,
+  // so a malicious document cannot replace the UI with an arbitrary page.
+  contents.on('will-navigate', (event) => {
+    if (isSameOriginNavigation(event.url, consoleOrigin)) return
+    event.preventDefault()
+  })
+  contents.on('will-redirect', (event) => {
+    if (isSameOriginNavigation(event.url, consoleOrigin)) return
+    event.preventDefault()
   })
   await window.loadURL(url)
   onLoaded?.()
@@ -229,6 +252,9 @@ async function main(): Promise<void> {
   const petPage = path.join(app.isPackaged ? webDist() : path.resolve(import.meta.dirname, '../../web/public'), 'desktop-pet', 'index.html')
   attachDesktopPet(mainWindow, host.home, uiUrl, petPage, host.store)
   try {
+    // From here on the console's origin is the only navigation target the
+    // renderer may reach on its own (see createWindow).
+    consoleOrigin = new URL(uiUrl).origin
     await mainWindow.loadURL(uiUrl)
   } catch (error) {
     const message = error instanceof Error ? error.stack ?? error.message : String(error)

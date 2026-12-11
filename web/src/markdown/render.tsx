@@ -554,8 +554,11 @@ function renderSafeLink(href: string, children: ReactNode[], key: Key): ReactNod
     const filePath = decodeFileHref(href)
     return renderProjectFileLink(filePath, children, key)
   }
-  const external = ['http:', 'https:'].includes(new URL(safeHref).protocol)
-  // 外部链接保持默认行为（新标签打开），不拦截。
+  // External destinations — http(s) pages and mailto: — open outside the
+  // console. `target="_blank"` sends them through the shell's window-open
+  // handler (the Electron main process calls `shell.openExternal`), instead of
+  // a same-window navigation that Chromium aborts for non-HTTP schemes.
+  const external = ['http:', 'https:', 'mailto:'].includes(new URL(safeHref).protocol)
   if (external) {
     return (
       <a key={key} href={safeHref} target="_blank" rel="noopener noreferrer">
