@@ -10,6 +10,7 @@
 // random hostname and devices must pair again.
 
 import { spawn, type ChildProcess } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { Readable } from 'node:stream'
@@ -58,6 +59,29 @@ const LOG_LIMIT_BYTES = 512 * 1024
 const HEALTH_CHECK_MS = 10_000
 const RETRY_BASE_MS = 2_000
 const RETRY_MAX_MS = 60_000
+
+/**
+ * 固定的 cloudflared 版本：运行时只下载这个版本的官方产物，避免
+ * `latest` 在无校验的情况下漂移。升级时同步更新版本号与下面的摘要。
+ */
+export const CLOUDFLARED_VERSION = '2026.12.0'
+
+// 官方 release 资产（GitHub API 的 asset.digest）的 SHA256。
+// 没有条目的平台（例如 Windows arm64）拒绝下载并给出明确错误。
+const CLOUDFLARED_SHA256: Record<string, string> = {
+  'cloudflared-windows-amd64.exe': 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba',
+  'cloudflared-windows-386.exe': '77b5d4ca359c6672b8a4904777cdb073f868cad23c52d5bedf7d245ed545e7c4',
+  'cloudflared-darwin-amd64.tgz': '09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7',
+  'cloudflared-darwin-arm64.tgz': '898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60',
+  'cloudflared-linux-amd64': '55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef',
+  'cloudflared-linux-arm64': '113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373',
+  'cloudflared-linux-386': '91f85383f7e22e59c0dd0ff6cbb5063bb4784c34cb9905c4aa5b76cd82205a7c',
+}
+
+/** 当前固定的官方资产摘要；未收录的平台返回 null，调用方应拒绝下载。 */
+export function expectedCloudflaredDigest(assetName: string): string | null {
+  return CLOUDFLARED_SHA256[assetName] ?? null
+}
 
 export const parseQuickTunnelUrl = (text: string): string | null => text.match(QUICK_URL)?.[0] ?? null
 
@@ -471,12 +495,16 @@ export class QuickTunnel {
 
     await fsp.mkdir(this.cacheDir, { recursive: true, mode: 0o700 })
     const asset = platformAsset()
+    const digest = expectedCloudflaredDigest(asset.name)
+    if (!digest) {
+      throw new Error(`当前平台没有可校验的 cloudflared 发行包：${asset.name}`)
+    }
     const configured = process.env.DENIA_CLOUDFLARED_URL?.trim()
-    const base = configured || 'https://github.com/cloudflare/cloudflared/releases/latest/download'
+    const base = configured || `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}`
     const url = `${base.replace(/\/+$/, '')}/${asset.name}`
     const archive = path.join(this.cacheDir, asset.name)
-    this.options.logger?.info?.(`[denia] downloading cloudflared: ${url}`)
-    await this.download(url, archive)
+    this.options.logger?.info?.(`[denia] downloading cloudflared ${CLOUDFLARED_VERSION}: ${url}`)
+    await downloadCloudflared(url, archive, digest)
 
     if (!asset.tar) {
       await fsp.rename(archive, cached)
@@ -506,34 +534,6 @@ export class QuickTunnel {
     candidates.push(path.resolve(import.meta.dirname, '..', '..', 'resources', 'cloudflared', name))
     candidates.push(path.resolve(import.meta.dirname, '..', 'resources', 'cloudflared', name))
     return candidates
-  }
-
-  private async download(url: string, target: string): Promise<void> {
-    if (!/^https:\/\//i.test(url)) throw new Error('cloudflared 下载地址必须是 HTTPS')
-    const response = await fetch(url, {
-      redirect: 'follow',
-      headers: { 'user-agent': 'denia-host' },
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    })
-    if (!response.ok || !response.body) {
-      throw new Error(`下载 cloudflared 失败（HTTP ${response.status}）。可设置 DENIA_CLOUDFLARED 指向本地二进制`)
-    }
-    const temp = `${target}.download`
-    const file = await fsp.open(temp, 'w', 0o600)
-    try {
-      const stream = Readable.fromWeb(response.body as never)
-      for await (const chunk of stream) {
-        await file.write(chunk as Buffer)
-      }
-    } finally {
-      await file.close()
-    }
-    const stat = await fsp.stat(temp)
-    if (stat.size < 1_000_000) {
-      await fsp.rm(temp, { force: true })
-      throw new Error('下载的 cloudflared 文件不完整')
-    }
-    await fsp.rename(temp, target)
   }
 
   private async prepareLog(): Promise<void> {
@@ -628,5 +628,55 @@ export class QuickTunnel {
     } catch {
       // status callbacks must never break the tunnel
     }
+  }
+}
+
+/**
+ * 下载 cloudflared 并在落盘前校验 SHA256。数据流式写入临时文件，只有摘要
+ * 匹配才重命名为最终路径；任何失败都会删除临时文件，调用方不得执行未校验
+ * 的文件。fetchImpl 仅用于测试注入。
+ */
+export async function downloadCloudflared(
+  url: string,
+  target: string,
+  expectedSha256: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!/^https:\/\//i.test(url)) throw new Error('cloudflared 下载地址必须是 HTTPS')
+  const response = await fetchImpl(url, {
+    redirect: 'follow',
+    headers: { 'user-agent': 'denia-host' },
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+  })
+  if (!response.ok || !response.body) {
+    throw new Error(`下载 cloudflared 失败（HTTP ${response.status}）。可设置 DENIA_CLOUDFLARED 指向本地二进制`)
+  }
+  const temp = `${target}.download`
+  const hash = crypto.createHash('sha256')
+  const file = await fsp.open(temp, 'w', 0o600)
+  try {
+    const stream = Readable.fromWeb(response.body as never)
+    for await (const chunk of stream) {
+      const buffer = chunk as Buffer
+      hash.update(buffer)
+      await file.write(buffer)
+    }
+  } catch (error) {
+    await file.close().catch(() => {})
+    await fsp.rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+  await file.close()
+  try {
+    const stat = await fsp.stat(temp)
+    if (stat.size < 1_000_000) throw new Error('下载的 cloudflared 文件不完整')
+    const actual = hash.digest('hex')
+    if (actual.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new Error('cloudflared 校验失败（SHA256 与固定摘要不一致），已拒绝执行下载的文件')
+    }
+    await fsp.rename(temp, target)
+  } catch (error) {
+    await fsp.rm(temp, { force: true }).catch(() => {})
+    throw error
   }
 }
