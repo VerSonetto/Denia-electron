@@ -203,23 +203,74 @@ for (const [a, b] of [
 const rawCss = readFileSync(join(srcRoot, 'styles', 'shell.css'), 'utf8')
 const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
 
-/** 取该选择器的全部规则块;媒体查询内外常各有一份(基础态 + 生效态)。 */
+/** 取该选择器的全部规则块;媒体查询内外常各有一份(基础态 + 生效态)。
+ *  边界断言 `(?![\w-])` 防止 `.desktop-titlebar` 误匹配 `-drag` / `-actions`。 */
 const blocksOf = (selector) => {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return [...css.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'g'))].map(([, body]) => body)
+  return [...css.matchAll(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])\\s*\\{([^}]*)\\}`, 'g'))].map(([, body]) => body)
 }
-/** 生效态 = 带 display 的那一块;`display: none` 的基础态只用于隐藏整条。 */
+/** 生效态 = 带 display 的那一块;基础态 `display: none` 只负责隐藏整条。 */
 const activeBlock = (selector) => {
   const blocks = blocksOf(selector)
   return blocks.find((b) => /display:\s*(?:inline-)?flex/.test(b)) ?? blocks.at(-1) ?? null
 }
 
-const barRule = activeBlock('.desktop-titlebar')
+/* Electron 壳在**所有宽度**都必须保留窗口条:720–820px 会切到移动布局,
+   而移动顶栏没有窗口控制/拖动区。断言生效规则不在任何 @media 里,否则
+   窄窗口下它就随 min-width:821px 一起消失。 */
+const stripMedia = (text) => {
+  let out = ''
+  let index = 0
+  for (;;) {
+    const at = text.indexOf('@media', index)
+    if (at < 0) return out + text.slice(index)
+    out += text.slice(index, at)
+    const open = text.indexOf('{', at)
+    if (open < 0) return out
+    let depth = 0
+    let cursor = open
+    for (; cursor < text.length; cursor++) {
+      if (text[cursor] === '{') depth++
+      else if (text[cursor] === '}' && --depth === 0) { cursor++; break }
+    }
+    index = cursor
+  }
+}
+const unconditional = stripMedia(css)
+const ELECTRON_BAR = ".desktop-titlebar[data-shell='electron']"
+const unconditionalRule = (selector, bodyPattern) => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return [...unconditional.matchAll(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])[^{}]*\\{([^}]*)\\}`, 'g'))]
+    .some(([, body]) => bodyPattern.test(body))
+}
+
+const barRule = activeBlock(ELECTRON_BAR) ?? activeBlock('.desktop-titlebar')
 const actionsRule = activeBlock('.desktop-titlebar-actions')
 const btnRule = activeBlock('.desktop-window-btn')
-if (!barRule) fail('标题栏规则存在', 'shell.css 里找不到 .desktop-titlebar 规则块')
+if (!barRule) fail('标题栏规则存在', `shell.css 里找不到 ${ELECTRON_BAR} 规则块`)
 if (!actionsRule) fail('按钮容器规则存在', 'shell.css 里找不到 .desktop-titlebar-actions 规则块')
 if (!btnRule) fail('按钮规则存在', 'shell.css 里找不到 .desktop-window-btn 规则块')
+
+if (!unconditionalRule(ELECTRON_BAR, /display:\s*flex/)) {
+  fail('窄窗口下标题栏仍显示', `${ELECTRON_BAR} 的 display:flex 被关在 @media 里;720–820px 会失去窗口控制`)
+} else {
+  ok('窄窗口下标题栏仍显示(Electron 生效规则不在 @media 内)')
+}
+if (!unconditionalRule(`${ELECTRON_BAR} .desktop-titlebar-drag`, /-webkit-app-region:\s*drag/)) {
+  fail('窄窗口下仍有拖动区', '拖动区的 -webkit-app-region: drag 只在宽屏媒体查询里生效')
+} else {
+  ok('窄窗口下仍有拖动区(-webkit-app-region: drag 无条件生效)')
+}
+if (!unconditionalRule(`${ELECTRON_BAR} .desktop-titlebar-actions`, /-webkit-app-region:\s*no-drag/)) {
+  fail('窗口按钮可点击', 'actions 的 -webkit-app-region: no-drag 只在宽屏媒体查询里生效')
+} else {
+  ok('窗口按钮可点击(actions 无条件 no-drag)')
+}
+if (!unconditionalRule('.desktop-window-btn', /display:\s*(?:inline-)?flex/)) {
+  fail('窄窗口下窗口按钮有布局', '.desktop-window-btn 只在宽屏媒体查询里定义')
+} else {
+  ok('窄窗口下窗口按钮有布局(.desktop-window-btn 无条件生效)')
+}
 
 if (barRule) {
   const m = barRule.match(/height:\s*(\d+(?:\.\d+)?)px/)
@@ -260,6 +311,12 @@ else ok('修饰类不改盒尺寸(close 只换 hover 配色)')
 
 /* ---------- 第三层:渲染侧前提 ---------- */
 const bar = readFileSync(join(srcRoot, 'components', 'DesktopTitleBar.tsx'), 'utf8')
+
+if (/useIsMobile|matchMedia/.test(bar)) {
+  fail('标题栏渲染不按视口宽度隐藏', '组件里出现 useIsMobile/matchMedia;窄窗口会再次失去窗口控制')
+} else {
+  ok('标题栏渲染不按视口宽度隐藏(组件只依赖桌面壳)')
+}
 
 if (/<svg\b/i.test(bar)) fail('标题栏不内联 svg', '组件里出现裸 <svg>,绕开 Svg 包装的 display:block / flex:none 前提')
 else ok('标题栏只消费 icons.tsx 的 Svg 包装图形')
