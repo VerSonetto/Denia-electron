@@ -155,7 +155,8 @@ export interface NamespaceView {
 
 export interface SettingsDescribe {
   writable: boolean
-  documentPath: string
+  /** 本机设置文件绝对路径；远程设备不返回该字段。 */
+  documentPath?: string
   namespaces: NamespaceView[]
 }
 

@@ -17,6 +17,7 @@ import path from 'node:path'
 import type { IncomingMessage } from 'node:http'
 
 import { hasRelayProvenance } from './relay-provenance.ts'
+import { localTokenMatches } from './auth.ts'
 
 /** 远程会话 Cookie 名。 */
 export const SESSION_COOKIE = 'denia_remote_session'
@@ -692,13 +693,14 @@ export const isLoopbackHostName = (host: string): boolean => {
 /**
  * 鉴权判定结果。
  *
- * `local` 的请求完全不加干预 —— 桌面窗口和本机浏览器保持原有行为,
- * 这样即使远程功能没启用,本机体验也一字不变。
+ * `local` 的请求必须同时满足「回环来源」与「持本地 API 令牌」两个条件 ——
+ * 仅凭回环地址不再免鉴权,否则任意网页都能借用户的浏览器打本机 API。
  */
 export type AccessDecision =
   | { kind: 'local' }
   | { kind: 'authorized'; client: PublicClient }
-  | { kind: 'unauthorized' }
+  /** `local` 表示来源是本机、但缺少/错带本地令牌,用于区分错误码。 */
+  | { kind: 'unauthorized'; local: boolean }
 
 /**
  * 这次请求是否真的是「坐在宿主机前的人」发起的。
@@ -731,12 +733,24 @@ export const isLocalRequest = (req: IncomingMessage): boolean => {
 export const decideAccess = (
   runtime: RemoteRuntime,
   req: IncomingMessage,
-  options: { requireToken: boolean },
+  options: {
+    requireToken: boolean
+    /** 本进程的本地 API 令牌;回环来源也必须持有它。 */
+    localToken?: string | null
+    /** WebSocket/EventSource 无法自定义头时,令牌可以走查询串。 */
+    queryToken?: string | null
+  },
 ): AccessDecision => {
   // Loopback is normally trusted, but a relayed request also reaches the
   // remote port from 127.0.0.1. The per-process proof is the only way to tell
   // the two apart; without this check the relay would be an auth bypass.
-  if (!hasRelayProvenance(req) && isLocalRequest(req)) return { kind: 'local' }
+  if (!hasRelayProvenance(req) && isLocalRequest(req)) {
+    if (!options.requireToken) return { kind: 'local' }
+    if (localTokenMatches(req, options.localToken, options.queryToken ?? null)) {
+      return { kind: 'local' }
+    }
+    return { kind: 'unauthorized', local: true }
+  }
   if (!options.requireToken) return { kind: 'local' }
 
   const header = req.headers.authorization
@@ -746,7 +760,7 @@ export const decideAccess = (
     : null
   const token = bearer ?? runtime.sessionTokenFromRequest(req)
   const client = runtime.authenticateToken(token)
-  return client ? { kind: 'authorized', client } : { kind: 'unauthorized' }
+  return client ? { kind: 'authorized', client } : { kind: 'unauthorized', local: false }
 }
 
 /**
@@ -761,6 +775,7 @@ const REMOTE_BLOCKED_PREFIXES = [
   '/api/open-in-app/', // 在宿主机上拉起 GUI 应用
   '/api/update/install', // 改写宿主机上的程序文件
   '/api/browser/', // 宿主机的 CDP 浏览器实例
+  '/api/credentials', // 已配对设备不得读取/改写宿主凭据
 ]
 
 export const isBlockedForRemote = (pathname: string): boolean =>

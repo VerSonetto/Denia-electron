@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { assertValidSessionId } from '../core/paths.ts'
 import type { SessionGoal } from './types.ts'
 
 export class GoalStore {
@@ -17,7 +18,7 @@ export class GoalStore {
   }
 
   private file(sessionId: string): string {
-    return path.join(this.sessionsDir, sessionId, 'goal.json')
+    return path.join(this.sessionsDir, assertValidSessionId(sessionId), 'goal.json')
   }
 
   read(sessionId: string): SessionGoal | null {

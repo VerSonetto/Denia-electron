@@ -41,6 +41,7 @@ import type {
 import { subscribeServerEvents } from './serverEvents'
 import { noteSseFrame } from './pushChannel'
 import { encodeUtf8Base64 } from './lib/base64'
+import { ensureLocalToken, localTokenHeaders } from './localToken'
 import type { EditDiff } from './toolDisplay'
 
 export type { AgentPresetRow, AgentPresetsView } from './types'
@@ -75,14 +76,19 @@ async function errorInfo(response: Response): Promise<{ code: string; message: s
 }
 
 async function http<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+  await ensureLocalToken()
   const timeout = new AbortController()
   // 时长由用户手动操作决定的请求(如原生目录选择器)必须传 0,否则超时 abort 会在
   // 用户还没选完时掐断请求,后端随之杀掉弹窗进程。
   const timer = timeoutMs > 0 ? window.setTimeout(() => timeout.abort(), timeoutMs) : undefined
   try {
     const response = await fetch(path, {
-      headers: { 'content-type': 'application/json' },
       ...init,
+      headers: {
+        'content-type': 'application/json',
+        ...localTokenHeaders(),
+        ...(init?.headers ?? {}),
+      },
       signal: init?.signal ? AbortSignal.any([init.signal, timeout.signal]) : timeout.signal,
     })
     if (!response.ok) {
@@ -224,14 +230,6 @@ export function setCredential(reference: string, value: string): Promise<unknown
   })
 }
 
-/** 读取已存凭据的明文本机回显;未配置返回空串。 */
-export async function getCredentialValue(reference: string): Promise<string> {
-  const data = await http<{ value: string }>(
-    `/api/credentials/${encodeURIComponent(reference)}/value`,
-  )
-  return data.value
-}
-
 export function unsetCredential(reference: string): Promise<unknown> {
   return http(`/api/credentials/${encodeURIComponent(reference)}`, { method: 'DELETE' })
 }
@@ -364,10 +362,11 @@ export async function chatCompletion(
   let text = ''
   // SSE 错误帧与 finish 的失败原因都落到这,取最后一条(last-wins)。
   const failures: Array<{ code?: string; message?: string }> = []
+  await ensureLocalToken()
   try {
     const response = await fetch('/api/llm/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...localTokenHeaders() },
       body: JSON.stringify({
         provider: options.provider,
         model: options.model,
@@ -460,10 +459,11 @@ export async function probeChatStream(
     requestId: raw.requestId,
     retryAfterMs: raw.providerRetryAfterMs,
   })
+  await ensureLocalToken()
   try {
     const response = await fetch('/api/llm/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...localTokenHeaders() },
       body: JSON.stringify({
         provider: options.provider,
         model: options.model,
@@ -839,7 +839,9 @@ export function fetchProjectFile(
  *
  * 项目根放在首段、base64url 编码（`D:\my proj` 这类路径含 `\`/`:`/空格，
  * 在 URL 路径里都得转义）。服务端解码后走与文本读取**完全相同**的路径校验，
- * 所以仍然读不到项目外的任何字节。
+ * 所以仍然读不到项目外的任何字节。首段同时携带预览 capability：沙箱 iframe
+ * 是不透明源，带不上请求头与 SameSite Cookie，路径里的能力串是它唯一的凭据；
+ * 放在路径而不是查询串，`./style.css` 这类相对引用才会原样保留。
  *
  * # 为什么不用 fetch + srcDoc
  *
@@ -848,12 +850,20 @@ export function fetchProjectFile(
  *
  * @param projectPath - 项目根绝对路径。
  * @param file - 相对根的路径（以 `/` 分隔）。
+ * @param previewKey - 已解析的预览 capability（见 localToken.ts）。
  * @returns 可直接赋给 `iframe.src` 的地址。
  */
-export function projectPreviewUrl(projectPath: string, file: string): string {
+export function projectPreviewUrl(
+  projectPath: string,
+  file: string,
+  previewKey = '',
+): string {
   const segments = file.split('/').filter((s) => s !== '' && s !== '.')
   const encoded = segments.map(encodeURIComponent).join('/')
-  return `/api/fs/preview/${base64Url(projectPath)}/${encoded}`
+  // The capability rides in the first path segment so every relative asset the
+  // sandboxed document requests keeps it; a query string would be dropped.
+  const rootToken = previewKey ? `${previewKey}\n${projectPath}` : projectPath
+  return `/api/fs/preview/${base64Url(rootToken)}/${encoded}`
 }
 
 /**
@@ -1395,9 +1405,10 @@ export function followSession(
   const controller = new AbortController()
   const run = async () => {
     try {
+      await ensureLocalToken()
       const response = await fetch(
         `/api/sessions/${encodeURIComponent(id)}/follow?after=${after}`,
-        { signal: controller.signal },
+        { signal: controller.signal, headers: localTokenHeaders() },
       )
       if (!response.ok) {
         onEnd()

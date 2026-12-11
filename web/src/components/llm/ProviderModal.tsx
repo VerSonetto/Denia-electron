@@ -41,19 +41,7 @@ const HEADER_NAME_PATTERN = /^[!#%&'*+\-.^_`|~0-9A-Za-z$]+$/
 
 const BASE_URL_PATTERN = /^https?:\/\//i
 
-/**
- * 密钥预览:中段省略,避免一把长 key 在输入框里横向滚动。
- * 完整值仍保留在状态里,复制按钮拿到的永远是整把密钥。
- */
-const KEY_PREVIEW_HEAD = 12
-const KEY_PREVIEW_TAIL = 6
 const KEY_MASK = '••••••••••••'
-
-function keyPreview(value: string): string {
-  const key = value.trim()
-  if (key.length <= KEY_PREVIEW_HEAD + KEY_PREVIEW_TAIL + 1) return key
-  return `${key.slice(0, KEY_PREVIEW_HEAD)}…${key.slice(-KEY_PREVIEW_TAIL)}`
-}
 
 /** 停笔多久落盘:够跨过一次中文补选的停顿,又不至于让人怀疑"存了没"。 */
 const AUTOSAVE_DEBOUNCE_MS = 800
@@ -137,8 +125,6 @@ export function ProviderModal({
     ),
   )
   const [keyValue, setKeyValue] = useState('')
-  // 已存密钥的查看态:null = 还没拉到;非空后可直接在输入框里编辑。
-  const [storedKeyValue, setStoredKeyValue] = useState<string | null>(null)
   const [keyRevealed, setKeyRevealed] = useState(false)
   // 输入框获得焦点即进入编辑:不再需要单独的铅笔按钮。
   const [keyEditing, setKeyEditing] = useState(false)
@@ -179,25 +165,16 @@ export function ProviderModal({
     initial?.apiKeyEnv ?? (keyRoot ? deriveKeyRef(keyRoot) : '')
   const credentialForRef = credentials[effectiveKeyRef]
   const keyFromEnv = credentialForRef?.source === 'environment'
-  // 明文还没拉到:此间不允许进入编辑,避免把加载中的旧值当成空值覆盖。
-  const keyLoading = storedKeyValue === null && effectiveKeyRef !== ''
-  const keyStored =
-    !keyRemoved &&
-    (credentialForRef?.configured === true || (storedKeyValue ?? '').trim().length > 0)
+  // 明文不再下发:凭据台账说「已配置」就足够展示;输入框只承载新值。
+  const keyLoading = false
+  const keyStored = !keyRemoved && credentialForRef?.configured === true
   // 输入中的新密钥也算有值:未保存前不弹缺少密钥提示。
   const keyHasValue = keyStored || keyValue.trim().length > 0
-  const keyDirty = keyEditing && keyValue.trim() !== (storedKeyValue ?? '').trim()
-  const keyActionValue = keyEditing ? keyValue : (storedKeyValue ?? '')
-  const keyCanCopy = keyActionValue.trim().length > 0
+  const keyDirty = keyEditing && keyValue.trim() !== ''
+  const keyCanCopy = keyEditing && keyValue.trim().length > 0
   const keyCanClear = keyStored && !keyFromEnv && effectiveKeyRef !== ''
-  // 非编辑态主动省略中段;输入框只在获得焦点后才展开完整值。
-  const keyDisplayValue = keyEditing
-    ? keyValue
-    : keyActionValue.trim() === ''
-      ? ''
-      : keyRevealed
-        ? keyPreview(keyActionValue)
-        : KEY_MASK
+  // 非编辑态只显示掩码;明文只存在于服务端凭据链里。
+  const keyDisplayValue = keyEditing ? keyValue : keyStored ? KEY_MASK : ''
 
   /* ---- 表单 → payload(纯派生) ---- */
 
@@ -408,8 +385,8 @@ export function ProviderModal({
     const task = (async (): Promise<boolean> => {
       if (keyFromEnv) return true
       const value = keyValue.trim()
-      // 留空或没有改动:退出编辑,保留原密钥。
-      if (!value || value === (storedKeyValue ?? '').trim()) {
+      // 留空:退出编辑,保留原密钥(清除走独立的移除按钮)。
+      if (!value) {
         setKeyEditing(false)
         setKeyValue('')
         keyInputRef.current?.blur()
@@ -422,7 +399,7 @@ export function ProviderModal({
       setKeyBusy(true)
       try {
         await api.setCredential(effectiveKeyRef, value)
-        setStoredKeyValue(value)
+        // 明文只留在服务端;本地回到「已设置」状态。
         setKeyValue('')
         setKeyEditing(false)
         setKeyRemoved(false)
@@ -448,16 +425,16 @@ export function ProviderModal({
       if (keyCommitRef.current === task) keyCommitRef.current = null
     })
     return task
-  }, [keyFromEnv, keyValue, storedKeyValue, effectiveKeyRef, notify, onChanged])
+  }, [keyFromEnv, keyValue, effectiveKeyRef, notify, onChanged])
 
-  /** 进入编辑态:输入框从已存值改起;第一次点进来全选,粘贴即替换。 */
+  /** 进入编辑态:输入框从空开始,输入即整把替换。 */
   const startKeyEdit = useCallback(() => {
     if (keyFromEnv || keyLoading) return
     setKeyJustSaved(false)
     if (keyEditing) return
-    setKeyValue(storedKeyValue ?? '')
+    setKeyValue('')
     setKeyEditing(true)
-  }, [keyFromEnv, keyLoading, keyEditing, storedKeyValue])
+  }, [keyFromEnv, keyLoading, keyEditing])
 
   /** Esc/取消:丢弃草稿,回到已存值。 */
   const cancelKeyEdit = useCallback(() => {
@@ -468,7 +445,7 @@ export function ProviderModal({
   }, [])
 
   const copyKey = useCallback(async () => {
-    const value = (keyEditing ? keyValue : (storedKeyValue ?? '')).trim()
+    const value = (keyEditing ? keyValue : '').trim()
     if (!value) return
     try {
       await navigator.clipboard.writeText(value)
@@ -481,14 +458,13 @@ export function ProviderModal({
     } catch {
       notify('err', t('copyFailed'))
     }
-  }, [keyEditing, keyValue, storedKeyValue, notify])
+  }, [keyEditing, keyValue, notify])
 
   const clearKey = useCallback(async () => {
     if (!effectiveKeyRef || keyFromEnv) return
     setKeyBusy(true)
     try {
       await api.unsetCredential(effectiveKeyRef)
-      setStoredKeyValue('')
       setKeyValue('')
       setKeyEditing(false)
       setKeyRevealed(false)
@@ -504,24 +480,7 @@ export function ProviderModal({
     }
   }, [effectiveKeyRef, keyFromEnv, notify, onChanged])
 
-  /** 打开弹窗时拉取已存明文供直接查看;失败则按空值展示。 */
-  useEffect(() => {
-    if (!effectiveKeyRef || storedKeyValue !== null) return
-    let alive = true
-    void api
-      .getCredentialValue(effectiveKeyRef)
-      .then((value) => {
-        if (alive) setStoredKeyValue(value)
-      })
-      .catch(() => {
-        if (alive) setStoredKeyValue('')
-      })
-    return () => {
-      alive = false
-    }
-  }, [effectiveKeyRef, storedKeyValue])
-
-  /** 进入编辑态后展开完整密钥并全选:直接粘贴就是整把替换。 */
+  /** 进入编辑态后展开完整草稿并全选:直接粘贴就是整把替换。 */
   useEffect(() => {
     if (!keyEditing) return
     keyInputRef.current?.select()

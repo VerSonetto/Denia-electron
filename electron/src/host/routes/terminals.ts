@@ -64,7 +64,8 @@ export async function handleTerminalsApi(
           numberArg(body.cols),
           numberArg(body.rows),
         )
-        json(res, 200, { terminal })
+        // The WebSocket needs a one-shot capability bound to this terminal.
+        json(res, 200, { terminal, ticket: deps.terminals.issueTicket(terminal.id) })
       } catch (error) {
         apiError(res, 400, 'terminal/create-failed', errorMessage(error))
       }
@@ -94,6 +95,17 @@ export async function handleTerminalsApi(
       return true
     }
     json(res, 200, { terminal })
+    return true
+  }
+
+  const ticketMatch = /^\/api\/terminals\/([^/]+)\/ticket$/.exec(pathname)
+  if (ticketMatch && method === 'POST') {
+    const id = ticketMatch[1]!
+    try {
+      json(res, 200, { ticket: deps.terminals.issueTicket(id) })
+    } catch (error) {
+      apiError(res, 404, 'terminal/not-found', errorMessage(error))
+    }
     return true
   }
 

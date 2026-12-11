@@ -15,6 +15,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { safeJoin } from '../core/paths.ts'
 import type { SessionHeader, TokenUsage } from '../core/wire.ts'
 
 const DAY_MS = 86_400_000
@@ -377,7 +378,13 @@ export class UsageIndex {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const id = entry.name
-      const file = path.join(this.sessionsDir, id, 'session.jsonl')
+      let file: string
+      try {
+        file = safeJoin(this.sessionsDir, id, 'session.jsonl')
+      } catch {
+        // A directory name that cannot be a session id is not ours.
+        continue
+      }
       let stat: fs.Stats
       try {
         stat = fs.statSync(file)

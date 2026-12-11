@@ -200,14 +200,16 @@ test('artifacts never shadow an older pointer with the same call id', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'denia-artifact-store-'))
   const store = new SessionStore(home)
   const outputs = new SessionOutputStore(store)
-  const first = outputs.save('s1', 'call_1', 'first body')
-  const second = outputs.save('s1', 'call_1', 'second body')
+  // Session ids are UUIDs; the store now refuses anything that could be a path.
+  const sessionId = '11111111-1111-4111-8111-111111111111'
+  const first = outputs.save(sessionId, 'call_1', 'first body')
+  const second = outputs.save(sessionId, 'call_1', 'second body')
   assert.ok(first && second)
   assert.notEqual(first, second)
-  assert.equal(outputs.read('s1', first!), 'first body')
-  assert.equal(outputs.read('s1', second!), 'second body')
+  assert.equal(outputs.read(sessionId, first!), 'first body')
+  assert.equal(outputs.read(sessionId, second!), 'second body')
   // Artifact ids stay inside the session directory.
-  assert.equal(outputs.read('s1', '../escape'), null)
+  assert.equal(outputs.read(sessionId, '../escape'), null)
 })
 
 // ---- oversized tool output: bounded preview plus a paged artifact ----

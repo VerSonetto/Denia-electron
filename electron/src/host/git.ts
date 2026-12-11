@@ -9,6 +9,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 
+import { safeJoin, safeResolve } from '../core/paths.ts'
+
 const GIT_TIMEOUT_MS = 30_000
 const DIFF_CHAR_LIMIT = 180_000
 const MAX_OUTPUT_BYTES = 20 * 1024 * 1024
@@ -131,6 +133,31 @@ function assertDirectory(dir: string): string {
   return resolved
 }
 
+/**
+ * Normalize a repository-relative file name for git arguments and local reads.
+ * `git diff -- <pathspec>` tolerates some odd input, but `path.join(repoRoot,
+ * file)` does not: a decoded `..\secret` used to read (and return) files
+ * outside the repository.
+ */
+function repoRelativeOf(file: string): string {
+  const trimmed = file.trim().replace(/^\/+/, '')
+  if (
+    trimmed === '' ||
+    trimmed.includes('\u0000') ||
+    trimmed.includes('\\') ||
+    /^[A-Za-z]:/.test(trimmed) ||
+    path.win32.isAbsolute(trimmed)
+  ) {
+    throw new GitError('git/bad-path', '文件路径越出仓库')
+  }
+  for (const segment of trimmed.split('/')) {
+    if (segment === '..' || segment === '.') {
+      throw new GitError('git/bad-path', '文件路径越出仓库')
+    }
+  }
+  return trimmed
+}
+
 /** Parse `git status --porcelain=v1 -z`; rename records consume two NUL fields. */
 function parseStatus(raw: string): GitEntry[] {
   const entries: GitEntry[] = []
@@ -234,7 +261,8 @@ export async function gitDiff(dir: string, file: string, source: GitSource): Pro
   if (repoRoot === null) {
     throw new GitError('git/not-a-repository', '当前目录不是 Git 仓库', 400)
   }
-  const repoRelative = `:/${file.trim().replace(/^\/+/, '')}`
+  const relative = repoRelativeOf(file)
+  const repoRelative = `:/${relative}`
   const untracked = await isUntracked(cwd, repoRelative)
 
   const args =
@@ -266,7 +294,14 @@ export async function gitDiff(dir: string, file: string, source: GitSource): Pro
     }
   }
 
-  const absolute = path.join(repoRoot, file.replace(/^\/+/, ''))
+  // Only read inside the repository, even if the caller sent an absolute or
+  // traversing path.
+  let absolute: string
+  try {
+    absolute = safeResolve(repoRoot, relative)
+  } catch {
+    throw new GitError('git/bad-path', '文件路径越出仓库')
+  }
   if (patch.trim() === '' && (untracked || source === 'unstaged')) {
     try {
       const content = fs.readFileSync(absolute, 'utf8')
@@ -288,10 +323,10 @@ export async function gitDiff(dir: string, file: string, source: GitSource): Pro
     return { path: file, availability: 'truncated', patch: null, beforeContent: null, afterContent: null, summary: null }
   }
 
-  const before = await runGit(cwd, ['show', `HEAD:${file.replace(/^\/+/, '')}`])
+  const before = await runGit(cwd, ['show', `HEAD:${relative}`])
   const after =
     source === 'staged'
-      ? await runGit(cwd, ['show', `:${file.replace(/^\/+/, '')}`])
+      ? await runGit(cwd, ['show', `:${relative}`])
       : (() => {
           try {
             return { ok: true, stdout: fs.readFileSync(absolute, 'utf8'), stderr: '' }
@@ -408,9 +443,10 @@ export async function gitCommitContext(dir: string): Promise<{ diff: string; log
   const parts = [diff.stdout]
   for (const file of untracked.stdout.split('\n').filter(Boolean).slice(0, 40)) {
     try {
-      parts.push(`--- ${file}\n${fs.readFileSync(path.join(repoRoot, file), 'utf8')}`)
+      const target = safeJoin(repoRoot, ...file.split('/'))
+      parts.push(`--- ${file}\n${fs.readFileSync(target, 'utf8')}`)
     } catch {
-      /* binary or unreadable */
+      /* binary, unreadable, or a path escaping the repository */
     }
   }
   return {

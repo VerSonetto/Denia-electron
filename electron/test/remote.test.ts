@@ -31,6 +31,7 @@ function request(input: {
   cookie?: string
   host?: string
   forwardedFor?: string
+  localToken?: string
 }): IncomingMessage {
   return {
     socket: { remoteAddress: input.remoteAddress ?? '127.0.0.1' },
@@ -39,9 +40,13 @@ function request(input: {
       ...(input.cookie ? { cookie: input.cookie } : {}),
       ...(input.host ? { host: input.host } : {}),
       ...(input.forwardedFor ? { 'x-forwarded-for': input.forwardedFor } : {}),
+      ...(input.localToken ? { 'x-denia-local-token': input.localToken } : {}),
     },
   } as unknown as IncomingMessage
 }
+
+/** 本机请求必须同时是回环来源并持有这个令牌。 */
+const LOCAL_TOKEN = 'test-local-token-0123456789abcdef'
 
 test('配对兑换得到可用令牌,且配对只能用一次', () => {
   const remote = runtime()
@@ -127,7 +132,7 @@ test('吊销后令牌立即失效；重复配对按去重键只留一条设备',
   assert.equal(remote.listClients().length, 0)
 })
 
-test('来源判定:回环免鉴权,外部来源必须持令牌或会话 Cookie', () => {
+test('来源判定:本机需本地令牌,外部来源必须持设备令牌或会话 Cookie', () => {
   const remote = runtime()
   const { pairing, secret } = remote.createPairing({})
   const { token } = remote.redeemPairing({
@@ -135,17 +140,29 @@ test('来源判定:回环免鉴权,外部来源必须持令牌或会话 Cookie',
     secret,
     peerAddress: '192.168.1.50',
   })
+  const local = { requireToken: true, localToken: LOCAL_TOKEN }
 
-  assert.equal(decideAccess(remote, request({ remoteAddress: '127.0.0.1' }), { requireToken: true }).kind, 'local')
-  assert.equal(decideAccess(remote, request({ remoteAddress: '::1' }), { requireToken: true }).kind, 'local')
+  // 回环来源也必须持本地 API 令牌。
+  assert.equal(
+    decideAccess(remote, request({ remoteAddress: '127.0.0.1', localToken: LOCAL_TOKEN }), local).kind,
+    'local',
+  )
+  assert.equal(
+    decideAccess(remote, request({ remoteAddress: '::1', localToken: LOCAL_TOKEN }), local).kind,
+    'local',
+  )
+  assert.deepEqual(
+    decideAccess(remote, request({ remoteAddress: '127.0.0.1' }), local),
+    { kind: 'unauthorized', local: true },
+  )
   // 外部来源无凭证。
   assert.equal(
-    decideAccess(remote, request({ remoteAddress: '192.168.1.9' }), { requireToken: true }).kind,
+    decideAccess(remote, request({ remoteAddress: '192.168.1.9' }), local).kind,
     'unauthorized',
   )
   // Bearer。
   assert.equal(
-    decideAccess(remote, request({ remoteAddress: '192.168.1.9', authorization: `Bearer ${token}` }), { requireToken: true }).kind,
+    decideAccess(remote, request({ remoteAddress: '192.168.1.9', authorization: `Bearer ${token}` }), local).kind,
     'authorized',
   )
   // 会话 Cookie(浏览器 WebView 走这条)。
@@ -154,23 +171,33 @@ test('来源判定:回环免鉴权,外部来源必须持令牌或会话 Cookie',
     decideAccess(
       remote,
       request({ remoteAddress: '192.168.1.9', host: '192.168.1.9:43656', cookie: `${cookieName}=${token}` }),
-      { requireToken: true },
+      local,
     ).kind,
     'authorized',
   )
   // 伪造令牌。
   assert.equal(
-    decideAccess(remote, request({ remoteAddress: '192.168.1.9', authorization: 'Bearer denia_client_forged' }), { requireToken: true }).kind,
+    decideAccess(remote, request({ remoteAddress: '192.168.1.9', authorization: 'Bearer denia_client_forged' }), local).kind,
+    'unauthorized',
+  )
+  // 远程来源拿本地令牌也不能提权。
+  assert.equal(
+    decideAccess(
+      remote,
+      request({ remoteAddress: '192.168.1.9', localToken: LOCAL_TOKEN }),
+      local,
+    ).kind,
     'unauthorized',
   )
 })
 
 test('反向代理从回环转发时不冒充本机', () => {
   const remote = runtime()
+  const local = { requireToken: true, localToken: LOCAL_TOKEN }
 
   // 回环来源 + 公网 Host:这是反代转发的典型形态,必须按远程处理。
   assert.equal(
-    decideAccess(remote, request({ remoteAddress: '127.0.0.1', host: 'denia.example.com' }), { requireToken: true }).kind,
+    decideAccess(remote, request({ remoteAddress: '127.0.0.1', host: 'denia.example.com' }), local).kind,
     'unauthorized',
   )
   // 回环来源 + 真实来源在 XFF 里。
@@ -178,22 +205,27 @@ test('反向代理从回环转发时不冒充本机', () => {
     decideAccess(
       remote,
       request({ remoteAddress: '127.0.0.1', host: '127.0.0.1:43655', forwardedFor: '203.0.113.7' }),
-      { requireToken: true },
+      local,
     ).kind,
     'unauthorized',
   )
-  // 回环 Host + 回环 XFF:确实来自本机。
+  // 回环 Host + 回环 XFF:确实来自本机,但令牌仍然必需。
   assert.equal(
     decideAccess(
       remote,
-      request({ remoteAddress: '127.0.0.1', host: '127.0.0.1:43655', forwardedFor: '127.0.0.1' }),
-      { requireToken: true },
+      request({
+        remoteAddress: '127.0.0.1',
+        host: '127.0.0.1:43655',
+        forwardedFor: '127.0.0.1',
+        localToken: LOCAL_TOKEN,
+      }),
+      local,
     ).kind,
     'local',
   )
   // 公网来源永远不是本机,哪怕 Host 写成 localhost。
   assert.equal(
-    decideAccess(remote, request({ remoteAddress: '203.0.113.7', host: 'localhost' }), { requireToken: true }).kind,
+    decideAccess(remote, request({ remoteAddress: '203.0.113.7', host: 'localhost' }), local).kind,
     'unauthorized',
   )
 })
@@ -204,6 +236,8 @@ test('远程受限面覆盖宿主本地能力', () => {
   assert.equal(isBlockedForRemote('/api/open-in-app/open'), true)
   assert.equal(isBlockedForRemote('/api/update/install'), true)
   assert.equal(isBlockedForRemote('/api/browser/command'), true)
+  assert.equal(isBlockedForRemote('/api/credentials'), true)
+  assert.equal(isBlockedForRemote('/api/credentials/OPENAI_API_KEY/value'), true)
   assert.equal(isBlockedForRemote('/api/sessions'), false)
   assert.equal(isBlockedForRemote('/api/llm/chat'), false)
 })

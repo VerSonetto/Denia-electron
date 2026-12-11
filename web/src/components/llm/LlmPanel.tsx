@@ -48,7 +48,17 @@ export function LlmPanel({ notify }: { notify: Notify }) {
         const keyRef = asRecord(profile).apiKeyEnv
         if (typeof keyRef === 'string' && keyRef) refs.push(keyRef)
       }
-      setCredentials(refs.length > 0 ? await api.describeCredentials(refs) : {})
+      if (refs.length === 0) {
+        setCredentials({})
+      } else {
+        try {
+          setCredentials(await api.describeCredentials(refs))
+        } catch {
+          // 远程设备无权读宿主凭据台账(/api/credentials 在受限面内);
+          // 设置本身仍可查看,只是不显示「已配置」徽标。
+          setCredentials({})
+        }
+      }
     } catch (error) {
       notify('err', error instanceof Error ? error.message : String(error))
     }

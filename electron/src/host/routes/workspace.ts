@@ -12,7 +12,6 @@ import type { SessionStore } from '../../session/store.ts'
 import type { SubagentRuntime } from '../../subagents/runtime.ts'
 import { listDirectories, listMentions, projectFile, treeListing } from '../fs-api.ts'
 import { apiError, isDirectory, json, jsonOrError, readJson } from '../http.ts'
-import { serveProjectPreview } from '../preview.ts'
 
 export interface WorkspaceApiContext {
   projects: ProjectStore
@@ -23,6 +22,8 @@ export interface WorkspaceApiContext {
   completions: CompletionLifecycle
   goalStore: GoalStore
   fileHistory: FileHistoryStore
+  /** Capability embedded in preview URLs (see host/preview.ts). */
+  previewKey: string
   broadcast: (event: { type: string; [key: string]: unknown }) => void
 }
 
@@ -173,6 +174,12 @@ export async function handleWorkspaceApi(
     json(res, 200, { items: listMentions(root, query) })
     return true
   }
+  if (pathname === '/api/fs/preview-key' && method === 'GET') {
+    // Authenticated (local token or paired device) callers only: the key is a
+    // read capability for project files, so an unpaired browser must not get it.
+    json(res, 200, { key: ctx.previewKey })
+    return true
+  }
   if (pathname === '/api/fs/tree' && method === 'GET') {
     const root = url.searchParams.get('path') ?? ''
     const dir = url.searchParams.get('dir') ?? ''
@@ -183,10 +190,6 @@ export async function handleWorkspaceApi(
     const root = url.searchParams.get('path') ?? ''
     const file = url.searchParams.get('file') ?? ''
     jsonOrError(res, () => projectFile(root, file))
-    return true
-  }
-  if (pathname.startsWith('/api/fs/preview/')) {
-    serveProjectPreview(req, res, pathname)
     return true
   }
 

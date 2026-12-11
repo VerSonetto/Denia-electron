@@ -12,6 +12,7 @@
 
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import { spawn } from '@lydell/node-pty'
@@ -64,6 +65,8 @@ interface TerminalRecord {
   closed: boolean
   /** Tail of the previous output chunk, for a split `CSI 6n`. */
   queryCarry: string
+  /** One-shot WebSocket capabilities; consumed on upgrade. */
+  tickets: Set<string>
 }
 
 export interface TerminalManagerOptions {
@@ -180,13 +183,16 @@ function terminalEnv(base: NodeJS.ProcessEnv): Record<string, string | undefined
   return env
 }
 
+/** How many unused WebSocket tickets one terminal may hold (reconnect budget). */
+const MAX_TICKETS_PER_TERMINAL = 8
+const TICKET_BYTES = 32
+
 export class TerminalManager {
   private readonly home: string
   private readonly shell: () => ShellChoice
   private readonly env: NodeJS.ProcessEnv
   private readonly terminals = new Map<string, TerminalRecord>()
   private readonly events = new EventEmitter()
-  private sequence = 0
 
   constructor(options: TerminalManagerOptions) {
     this.home = options.home
@@ -220,6 +226,31 @@ export class TerminalManager {
     return record ? { ...record.info } : undefined
   }
 
+  /**
+   * Mint a one-shot capability for this terminal's WebSocket. The REST layer
+   * (already authenticated) hands it to the SPA; the upgrade consumes it, so a
+   * leaked URL cannot be replayed.
+   */
+  issueTicket(id: string): string {
+    const record = this.terminals.get(id)
+    if (!record) throw new Error(`终端不存在:${id}`)
+    if (record.tickets.size >= MAX_TICKETS_PER_TERMINAL) {
+      const oldest = record.tickets.values().next().value
+      if (oldest !== undefined) record.tickets.delete(oldest)
+    }
+    const ticket = randomBytes(TICKET_BYTES).toString('base64url')
+    record.tickets.add(ticket)
+    return ticket
+  }
+
+  /** Consume a ticket; the same ticket never authorizes a second upgrade. */
+  consumeTicket(id: string, ticket: string | null | undefined): boolean {
+    if (!ticket) return false
+    const record = this.terminals.get(id)
+    if (!record) return false
+    return record.tickets.delete(ticket)
+  }
+
   scrollback(id: string): Buffer | undefined {
     return this.terminals.get(id)?.scrollback
   }
@@ -248,7 +279,10 @@ export class TerminalManager {
     })
 
     const info: TerminalInfo = {
-      id: `term-${Date.now()}-${this.sequence++}`,
+      // Random, not `term-<timestamp>-<sequence>`: terminal ids are handed to
+      // the WebSocket route, so a guessable id would let a local page attach to
+      // someone else's shell.
+      id: `term-${randomUUID()}`,
       shell: terminalShellLabel(choice),
       cwd: target,
       cols: size.cols,
@@ -261,6 +295,7 @@ export class TerminalManager {
       scrollback: Buffer.alloc(0),
       closed: false,
       queryCarry: '',
+      tickets: new Set(),
     }
     this.terminals.set(info.id, record)
     this.emit({ type: 'terminals-changed' })
