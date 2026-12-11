@@ -9,6 +9,7 @@ import { build } from 'esbuild'
 import { copyFileSync, existsSync, mkdirSync, watch } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const electronRoot = path.resolve(import.meta.dirname, '..')
@@ -133,6 +134,17 @@ async function buildHost() {
     banner: {
       js: "import { createRequire as __deniaCreateRequire } from 'node:module'; const require = __deniaCreateRequire(import.meta.url);",
     },
+  })
+  // grep 的 worker 是独立入口，主 bundle 不内联它。dev 也要产出，否则
+  // grep-pool 会回退到 .ts worker 并退化为主线程扫描。
+  await build({
+    entryPoints: [path.join(electronRoot, 'src/tools/grep-worker.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    outfile: path.join(electronRoot, 'dist/grep-worker.js'),
+    logLevel: 'info',
   })
   await build({
     entryPoints: ['preload.ts', 'pet-preload.ts'].map((file) => path.join(electronRoot, 'src', file)),
@@ -305,10 +317,16 @@ async function main() {
   console.log('[dev] web/src 走 Vite HMR;主进程/preload/web/public 变更会重建并重启 Electron')
 }
 
-process.on('SIGINT', () => shutdown(0))
-process.on('SIGTERM', () => shutdown(0))
+const invokedDirectly = process.argv[1] !== undefined
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-main().catch((error) => {
-  console.error(`[dev] 启动失败:${error instanceof Error ? error.message : String(error)}`)
-  shutdown(1)
-})
+if (invokedDirectly) {
+  process.on('SIGINT', () => shutdown(0))
+  process.on('SIGTERM', () => shutdown(0))
+  main().catch((error) => {
+    console.error(`[dev] 启动失败:${error instanceof Error ? error.message : String(error)}`)
+    shutdown(1)
+  })
+}
+
+export { buildHost }

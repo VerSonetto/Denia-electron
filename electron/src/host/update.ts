@@ -140,6 +140,8 @@ export interface UpdaterOptions {
   downloadDir: string
   /** 测试用；默认当前平台。 */
   platform?: NodeJS.Platform
+  /** 测试用；默认启动安装包进程。 */
+  launch?: (file: string, args: string[]) => void
 }
 
 export class Updater {
@@ -147,6 +149,7 @@ export class Updater {
   private readonly currentVersion: string
   private readonly downloadDir: string
   private readonly platform: NodeJS.Platform
+  private readonly launchInstaller: (file: string, args: string[]) => void
   private cached: { at: number; check: UpdateCheck } | null = null
   private state: UpdateStatus = {
     phase: 'idle',
@@ -162,6 +165,7 @@ export class Updater {
     this.currentVersion = options.currentVersion
     this.downloadDir = options.downloadDir
     this.platform = options.platform ?? process.platform
+    this.launchInstaller = options.launch ?? defaultLaunchInstaller
   }
 
   get repositoryUrl(): string {
@@ -237,10 +241,11 @@ export class Updater {
     try {
       const digest = await this.download(asset, destination, target)
       this.state = { ...this.state, phase: 'verifying' }
-      if (digest) await this.verify(destination, target, asset, digest)
+      // 校验必须成功才能安装：没有摘要、拿不到 SHA256SUMS.txt 或摘要不匹配
+      // 都直接失败，绝不在未知内容上执行安装包。
+      await this.verify(destination, target, asset, digest)
       this.state = { ...this.state, phase: 'launching' }
-      const child = spawn(destination, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' })
-      child.unref()
+      this.launchInstaller(destination, ['--updated', '/S', '--force-run'])
       this.state = { ...this.state, phase: 'launched' }
       return this.status()
     } catch (error) {
@@ -291,7 +296,7 @@ export class Updater {
     return body as GithubRelease[]
   }
 
-  private async download(asset: GithubAsset, destination: string, release: GithubRelease): Promise<string | null> {
+  private async download(asset: GithubAsset, destination: string, release: GithubRelease): Promise<string> {
     const response = await fetch(asset.browser_download_url, {
       headers: { 'user-agent': `Denia/${this.currentVersion}` },
       redirect: 'follow',
@@ -328,31 +333,67 @@ export class Updater {
   ): Promise<void> {
     const published = asset.digest?.startsWith('sha256:') ? asset.digest.slice('sha256:'.length) : null
     if (published) {
-      if (published.toLowerCase() !== actual) throw new Error('安装包校验失败，摘要与发布记录不一致')
+      if (published.toLowerCase() !== actual) {
+        this.discard(file)
+        throw new Error('安装包校验失败，摘要与发布记录不一致')
+      }
       return
     }
 
     const checksums = release.assets.find(
       (entry) => entry.name === 'SHA256SUMS.txt' && entry.size > 0 && entry.size <= MAX_CHECKSUM_BYTES,
     )
-    if (!checksums) return
-    const response = await fetch(checksums.browser_download_url, {
-      headers: { 'user-agent': `Denia/${this.currentVersion}` },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-    })
-    if (!response.ok) return
+    if (!checksums) {
+      this.discard(file)
+      throw new Error('安装包缺少 SHA256 校验信息（无 digest 且无 SHA256SUMS.txt），已拒绝安装')
+    }
+
+    let response: Response
+    try {
+      response = await fetch(checksums.browser_download_url, {
+        headers: { 'user-agent': `Denia/${this.currentVersion}` },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      })
+    } catch (error) {
+      this.discard(file)
+      throw new Error(
+        `获取安装包校验文件失败：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    if (!response.ok) {
+      this.discard(file)
+      throw new Error(`获取安装包校验文件失败（HTTP ${response.status}）`)
+    }
+
     const text = await response.text()
     const expected = text
       .split('\n')
       .map((line) => line.trim().split(/\s+/))
       .find((parts) => parts[1] === asset.name)?.[0]
-    if (!expected) return
-    if (expected.toLowerCase() !== actual) {
-      fs.rmSync(file, { force: true })
+    if (!expected) {
+      this.discard(file)
+      throw new Error('SHA256SUMS.txt 中没有该安装包的校验值，已拒绝安装')
+    }
+    if (expected.toLowerCase() !== actual.toLowerCase()) {
+      this.discard(file)
       throw new Error('安装包校验失败，SHA256 与 SHA256SUMS.txt 不一致')
     }
   }
+
+  /** 校验失败后删除已下载的文件，下一次 install 会重新下载。 */
+  private discard(file: string): void {
+    try {
+      fs.rmSync(file, { force: true })
+    } catch {
+      // 删除失败只影响磁盘占用，调用方仍会因校验失败拒绝安装。
+    }
+  }
+}
+
+function defaultLaunchInstaller(file: string, args: string[]): void {
+  const child = spawn(file, args, { detached: true, stdio: 'ignore' })
+  child.unref()
 }
 
 /** 把 `0.6.0` 和 `v0.6.0` 两种写法都认成同一个版本。 */
