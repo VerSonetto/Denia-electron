@@ -173,6 +173,13 @@ function sendEntity(
     stream.pipe(res)
   })
   stream.once('error', (error) => {
+    // The client is already gone (or the response finished): the close handler
+    // destroyed this stream, so there is no response left to answer and no
+    // reason to open a second one.
+    if (res.destroyed || res.writableEnded) {
+      stream.destroy()
+      return
+    }
     if (res.headersSent) {
       // Mid-stream failure: terminate the connection so the client sees an
       // incomplete transfer rather than a silent, corrupt success.
