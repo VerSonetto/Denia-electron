@@ -28,8 +28,13 @@ export const LOOP_GUARD_WEAK_REMINDER = [
   '请确认下一步是否应调整做法；如果仍要继续同一操作，请先确认它确实会产生新的结果。',
 ].join('\n')
 
-/** Tools whose complete, successful results are deterministic read-only evidence. */
-const HARD_SAFE_TOOLS = new Set([
+/**
+ * Tools whose complete, successful results are deterministic read-only
+ * evidence. The repeat tracker uses the same set to decide whether a repeated
+ * call is safe to stop: a batch containing any other tool may have changed
+ * state, so it must never earn a hard stop.
+ */
+export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'read_file',
   'read_tool_output',
   'ls',
@@ -42,7 +47,7 @@ const HARD_SAFE_TOOLS = new Set([
  * Async status queries are never stall evidence: a pending job/agent may
  * complete between steps and the next step will receive the result.
  */
-const STATUS_QUERY_TOOLS = new Set([
+export const STATUS_QUERY_TOOLS: ReadonlySet<string> = new Set([
   'job_output',
   'wait_agent',
   'job_list',
@@ -152,7 +157,7 @@ function canonicalJson(value: unknown, depth = 0): string {
  * non-objects, which the driver rejects as bad arguments) is compared by its
  * exact raw text. null means the value cannot be compared safely.
  */
-function normalizedArguments(raw: string): string | null {
+export function normalizedToolArguments(raw: string): string | null {
   if (raw.trim() === '') return '{}'
   let parsed: unknown
   try {
@@ -168,8 +173,18 @@ function normalizedArguments(raw: string): string | null {
   }
 }
 
+/**
+ * Stable identity for "the same call": tool name plus normalized arguments,
+ * with no call id and no result content. Object key order is ignored and
+ * array order is preserved. null means the arguments cannot be compared.
+ */
+export function toolCallKey(name: string, raw: string): string | null {
+  const args = normalizedToolArguments(raw)
+  return args === null ? null : hashText(JSON.stringify([name, args]))
+}
+
 function callFingerprint(call: GuardCallObservation): string | null {
-  const args = normalizedArguments(call.arguments)
+  const args = normalizedToolArguments(call.arguments)
   if (args === null) return null
   return hashText(
     JSON.stringify([
@@ -202,7 +217,7 @@ function buildStepRecord(step: GuardStepObservation): StepRecord | null {
     const fingerprint = callFingerprint(call)
     if (fingerprint === null) return null
     fingerprints.push(fingerprint)
-    if (call.notExecuted !== true && !HARD_SAFE_TOOLS.has(call.name)) hardEligible = false
+    if (call.notExecuted !== true && !READ_ONLY_TOOLS.has(call.name)) hardEligible = false
   }
   if (hardEligible) fingerprints.sort()
   return {

@@ -104,14 +104,21 @@ export const ReadFileTool = {
     }
     const allLines = text.split('\n')
     const startIndex = offset - 1
-    const slice = allLines.slice(startIndex, startIndex + limit).map(guardLine)
+    let truncatedLine = false
+    const slice = allLines.slice(startIndex, startIndex + limit).map((line) => {
+      if (line.length > MAX_LINE_CHARS) truncatedLine = true
+      return guardLine(line)
+    })
     const count = slice.length
     const end = count === 0 ? offset : offset + count - 1
     let content = `${raw} 第 ${offset}-${end} 行（${count} 行）:\n${slice.join('\n')}`
-    if (count < limit) {
-      content += ''
-    } else {
+    if (count === 0 && startIndex >= allLines.length) {
+      content += `\n\n(offset=${offset} 超出文件末尾;文件共 ${allLines.length} 行,可用 offset=1..${allLines.length} 之间的值)`
+    } else if (count === limit) {
       content += `\n\n(已达 limit=${limit};文件可能还有更多行,用 offset=${end + 1} 继续读取)`
+    }
+    if (truncatedLine) {
+      content += `\n\n(本页有超长行被截断;如需完整行内容,请缩小读取范围或用 grep 定位,不要假定已看到整行)`
     }
     return textOutput(
       content,

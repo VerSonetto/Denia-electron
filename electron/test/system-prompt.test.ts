@@ -67,6 +67,7 @@ test('a custom persona replaces the factory text and only documented variables i
 test('simple questions need no plan; complex decisions use relevant evidence, not a script', () => {
   const text = prompt({ tools: [] })
   assert.match(text, /简单问题.*直接答.*不必规划/)
+  assert.match(text, /问原因.*要建议.*只问判断.*先查证据.*不顺手修改.*明确要求动手/)
   assert.match(text, /只问判断.*不顺手修改/)
   assert.match(text, /复杂工作.*目标.*约束.*完成标准.*改变下一步.*未知/)
   assert.match(text, /能区分它们的最小检查/)
@@ -84,7 +85,7 @@ test('permission, user confirmation and final-message delivery do not depend on 
   assert.match(text, /删除或覆盖前检查目标.*覆盖已有文件先读.*非自己创建.*先说明/)
   assert.match(text, /扩大范围、难撤销或对外.*先获用户确认.*已明确授权/)
   assert.match(text, /默认简体中文/)
-  assert.match(text, /最后一条文字消息.*结论、依据和交付物.*失败.*原因与关键输出.*未验证.*其后不再调用工具/)
+  assert.match(text, /最后一条文字消息.*结论、依据和交付物.*最新明确要求.*真实产物.*失败.*原因与关键输出.*未验证.*其后不再调用工具/)
 })
 
 test('the fixed prefix stays within its model-facing token budget', () => {

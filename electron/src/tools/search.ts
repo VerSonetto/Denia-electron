@@ -167,6 +167,11 @@ export const LsTool = {
     if (scopes.length === 1) {
       const lines = sections[0]!.split('\n').slice(1)
       const window = lines.slice(skip, skip + maxResults)
+      if (window.length === 0 && lines.length > 0) {
+        return textOutput(
+          `offset=${skip} 超出目录条目数(共 ${lines.length} 条);可用 offset=0..${lines.length - 1} 之间的值,不要据此判定目录为空。`,
+        )
+      }
       const header = `${scopes[0]!.label} 下的条目（${window.length}/${lines.length}）:`
       const body = window.length > 0 ? window.join('\n') : '(空目录)'
       const more =
@@ -273,7 +278,14 @@ export const GlobTool = {
     }
     matches.sort((a, b) => b.mtimeMs - a.mtimeMs)
     const window = matches.slice(skip, skip + maxResults)
-    if (window.length === 0) return textOutput(`没有匹配 ${pattern} 的文件。`)
+    if (window.length === 0) {
+      if (matches.length > 0) {
+        return textOutput(
+          `offset=${skip} 超出匹配数(共 ${matches.length} 条);可用 offset=0..${matches.length - 1} 之间的值,不要据此判定没有匹配。`,
+        )
+      }
+      return textOutput(`没有匹配 ${pattern} 的文件。`)
+    }
     const more =
       skip + window.length < matches.length
         ? `\n\n(还有 ${matches.length - skip - window.length} 条;用 offset=${skip + window.length} 继续)`
@@ -508,11 +520,25 @@ export const GrepTool = {
 
     if (ctx.cancel.aborted) return cancelled('grep')
     const window = hits.slice(skip, skip + maxMatches)
-    if (window.length === 0) return textOutput(`没有匹配 ${pattern} 的行(扫描 ${scanned} 个文件)。`)
+    if (window.length === 0) {
+      if (hits.length > 0) {
+        return textOutput(
+          `offset=${skip} 超出本次已收集的 ${hits.length} 条匹配;请减小 offset 或增大 max_matches,不要据此判定没有匹配。`,
+        )
+      }
+      return textOutput(
+        `没有匹配 ${pattern} 的行(扫描 ${scanned} 个文件;请检查 pattern、include 与 path 是否符合预期)。`,
+      )
+    }
+    // Hitting the cap stops the walk early, so the true total is unknown: say
+    // that the page may be incomplete instead of implying these are all hits.
+    const capped = finished && skip + window.length >= hits.length
     const more =
       skip + window.length < hits.length
         ? `\n\n(还有 ${hits.length - skip - window.length} 条;用 offset=${skip + window.length} 继续)`
-        : ''
+        : capped
+          ? `\n\n(已达到 max_matches=${maxMatches} 上限,可能还有更多匹配;用 offset=${skip + window.length} 或增大 max_matches 继续)`
+          : ''
     return textOutput(window.join('\n') + more)
   },
 }

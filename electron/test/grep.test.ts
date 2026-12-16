@@ -58,9 +58,20 @@ test('plain literals keep walk order, one hit per line and paging', async () => 
   )
 
   const page = await GrepTool.execute({ pattern: 'needle', max_matches: 2 }, ctx)
-  assert.equal(page.content, 'a/one.txt:1:needle one\na/one.txt:2:needle needle two')
+  assert.equal(
+    page.content,
+    'a/one.txt:1:needle one\na/one.txt:2:needle needle two\n\n' +
+      '(已达到 max_matches=2 上限,可能还有更多匹配;用 offset=2 或增大 max_matches 继续)',
+  )
   const offset = await GrepTool.execute({ pattern: 'needle', offset: 1, max_matches: 2 }, ctx)
-  assert.equal(offset.content, 'a/one.txt:2:needle needle two\na/two.txt:2:needle two')
+  assert.equal(
+    offset.content,
+    'a/one.txt:2:needle needle two\na/two.txt:2:needle two\n\n' +
+      '(已达到 max_matches=2 上限,可能还有更多匹配;用 offset=3 或增大 max_matches 继续)',
+  )
+  const beyond = await GrepTool.execute({ pattern: 'needle', offset: 99 }, ctx)
+  assert.match(beyond.content, /offset=99 超出本次已收集的 5 条匹配/)
+  assert.match(beyond.content, /不要据此判定没有匹配/)
 })
 
 test('a mandatory literal prefilters without changing regex semantics', async () => {

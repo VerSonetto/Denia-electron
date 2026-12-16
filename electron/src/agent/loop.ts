@@ -69,6 +69,11 @@ import {
   LOOP_GUARD_WEAK_REMINDER,
   LoopGuard,
 } from './loop-guard.ts'
+import {
+  REPEAT_TRACKER_CHANNEL,
+  RepeatTracker,
+  repeatReminderText,
+} from './repeat-tracker.ts'
 import { CacheWarmer } from './cache-warm.ts'
 import { compactSession } from './compact.ts'
 import { DEFAULT_MAX_TOKEN_CONTINUES, MAX_TOKENS_NUDGE, MAX_TOKENS_NUDGE_CHANNEL } from './nudges.ts'
@@ -833,8 +838,15 @@ export class SessionDriver {
     append({ type: 'turn-start', turn })
     turnOpen = true
 
-    // Fresh per-turn detector: a new turn always starts with a clean count.
+    // Fresh per-turn detectors: a new turn (or a real task boundary inside it)
+    // always starts with a clean count. The batch guard proves no-progress
+    // cycles from whole results; the repeat tracker adds call-level cadence.
     const loopGuard = new LoopGuard()
+    const repeatTracker = new RepeatTracker()
+    const resetRepetition = () => {
+      loopGuard.reset()
+      repeatTracker.reset()
+    }
     const guardBaselineEvents = this.store.read(sessionId)?.events ?? []
     // The new turn starts from a clean detector; only events appended after
     // the current log tail can be new input for this turn.
@@ -921,10 +933,10 @@ export class SessionDriver {
         // only the tail that appeared since the last processed boundary.
         const scannedToSeq = events[events.length - 1]?.seq ?? 0
         const inboundSeq = latestInboundSeq(events, loopGuardInboundSeq)
-        if (inboundSeq > loopGuardInboundSeq) loopGuard.reset()
+        if (inboundSeq > loopGuardInboundSeq) resetRepetition()
         loopGuardInboundSeq = Math.max(loopGuardInboundSeq, scannedToSeq)
         const permissionSeq = latestPermissionSeq(events, loopGuardPermissionSeq)
-        if (permissionSeq > loopGuardPermissionSeq) loopGuard.reset()
+        if (permissionSeq > loopGuardPermissionSeq) resetRepetition()
         loopGuardPermissionSeq = Math.max(loopGuardPermissionSeq, scannedToSeq)
         let modelEvents = this.modelEventsFor(sessionId, events, role)
         let surface = this.surfaceForSession(sessionId, modelEvents, selection)
@@ -965,7 +977,7 @@ export class SessionDriver {
         const system = frozen.system
         // The frozen prefix does not change the request header, so an effective
         // system update must break the repetition run by itself.
-        if (frozen.update !== null) loopGuard.reset()
+        if (frozen.update !== null) resetRepetition()
         if (frozen.update !== null) {
           append({
             type: 'user-message',
@@ -985,7 +997,7 @@ export class SessionDriver {
         const previousHeader = lastRequestHeader(events)
         const headerChanged =
           previousHeader !== null && !sameRequestHeader(previousHeader.header, header)
-        if (headerChanged) loopGuard.reset()
+        if (headerChanged) resetRepetition()
         if (!previousHeader || headerChanged) {
           append({
             type: 'request-header',
@@ -1315,33 +1327,52 @@ export class SessionDriver {
 
         if (repairedArguments) this.announceArgumentsRepaired(sessionId)
 
-        // Loop guard: one fingerprint per fully settled batch, observed only
-        // after step-end. A user approval or permission change in this batch is
-        // a business boundary, not stagnation.
+        // Repetition detectors: one call-level observation plus one whole-batch
+        // fingerprint per fully settled batch, both after step-end. A user
+        // approval or permission change in this batch is a business boundary,
+        // not stagnation.
         if (approvalBoundary) {
-          loopGuard.reset()
+          resetRepetition()
         } else {
-          const decision = loopGuard.observe({
-            calls: calls.map((call, index) => {
-              const output = outputs[index]!
-              return {
-                name: call.name,
-                arguments: call.arguments,
-                content: output.content,
-                isError: output.isError,
-                ...(output.errorIdentity ? { errorIdentity: output.errorIdentity } : {}),
-                notExecuted: batch.notExecuted[index] === true,
-                truncated: output.truncation !== undefined,
-                missing: batch.missing[index] === true,
-              }
-            }),
+          const observations = calls.map((call, index) => {
+            const output = outputs[index]!
+            return {
+              name: call.name,
+              arguments: call.arguments,
+              content: output.content,
+              isError: output.isError,
+              ...(output.errorIdentity ? { errorIdentity: output.errorIdentity } : {}),
+              notExecuted: batch.notExecuted[index] === true,
+              truncated: output.truncation !== undefined,
+              missing: batch.missing[index] === true,
+            }
           })
-          if (decision.kind === 'strong-reminder' || decision.kind === 'weak-reminder') {
-            // Input that arrived after the request wins over the reminder.
-            const latest = this.store.read(sessionId)?.events ?? []
-            if (hasNewInputSince(latest, requestContext?.seq ?? 0)) {
-              loopGuard.reset()
-            } else {
+          const repeatDecision = repeatTracker.observe(observations)
+          const decision = loopGuard.observe({ calls: observations })
+          // A real user/agent message or a queued inbox entry that arrived
+          // after the request gets the next step before a reminder or stop.
+          const latest = this.store.read(sessionId)?.events ?? []
+          if (hasNewInputSince(latest, requestContext?.seq ?? 0)) {
+            resetRepetition()
+          } else if (decision.kind === 'stop') {
+            closeTurn({ kind: 'loop-detected', repeats: decision.repeats })
+            return
+          } else if (repeatDecision.kind === 'stop') {
+            // Stop eligibility was decided per call: side-effecting calls
+            // never reach this branch, so no action runs after the stop.
+            closeTurn({ kind: 'loop-detected', repeats: repeatDecision.count })
+            return
+          } else if (repeatDecision.kind === 'reminder') {
+            append({
+              type: 'user-message',
+              text: repeatReminderText(repeatDecision.tier),
+              injected: true,
+              channel: REPEAT_TRACKER_CHANNEL,
+            })
+          } else if (decision.kind === 'strong-reminder' || decision.kind === 'weak-reminder') {
+            // The call-level reminder is more specific; do not add the batch
+            // guard's weak message on top of guidance already in this turn.
+            if (decision.kind === 'strong-reminder' || !repeatTracker.hasReminded()) {
               append({
                 type: 'user-message',
                 text:
@@ -1351,16 +1382,6 @@ export class SessionDriver {
                 injected: true,
                 channel: LOOP_GUARD_CHANNEL,
               })
-            }
-          } else if (decision.kind === 'stop') {
-            // A real user/agent message or a queued inbox entry that arrived
-            // after the request gets the next step before a hard stop.
-            const latest = this.store.read(sessionId)?.events ?? []
-            if (hasNewInputSince(latest, requestContext?.seq ?? 0)) {
-              loopGuard.reset()
-            } else {
-              closeTurn({ kind: 'loop-detected', repeats: decision.repeats })
-              return
             }
           }
         }

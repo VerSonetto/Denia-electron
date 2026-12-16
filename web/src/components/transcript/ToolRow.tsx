@@ -67,12 +67,13 @@ export function ToolRow({ node }: { node: Extract<TranscriptNode, { kind: 'tool'
   const meta = toolMeta(node.name)
   // 文件类工具(edit/write_file)整行围绕"改了哪个文件、改了几行"组织:
   // 头部显示文件名,右侧挂 diff 增删徽标,展开后是 diff 本身。
-  // 按 args/结果缓存:流式补参数时只在引用变化时重算。
-  const diff = useMemo(() => toolDiff(node.name, node.args, node.result?.content), [
-    node.name,
-    node.args,
-    node.result?.content,
-  ])
+  // 失败/被拒绝的调用从未落盘,参数里的内容只是"本来想写什么":此时不得
+  // 渲染成绿色的已应用 diff,否则权限拒绝会读作写入成功。运行中尚未有结果
+  // 时仍可预览 diff。按 args/结果缓存:流式补参数时只在引用变化时重算。
+  const diff = useMemo(
+    () => (node.result?.isError ? null : toolDiff(node.name, node.args, node.result?.content)),
+    [node.name, node.args, node.result?.content, node.result?.isError],
+  )
   // todo_write:清单卡片(整表替换,只突出本次变化项)。
   const todos = useMemo(
     () => (node.name === 'todo_write' ? todoSnapshot(node.args, node.prevTodos) : null),

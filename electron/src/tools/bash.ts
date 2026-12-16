@@ -185,11 +185,19 @@ export function shellFromExecutable(
   }
 }
 
-/** Executable and argv for one command, including the shell's preamble. */
+/**
+ * Executable and argv for one command, including the shell's preamble.
+ *
+ * PowerShell 7 turns a native command's non-zero exit into its own exit 1, so
+ * a failing test or build would lose the real status the model needs. End the
+ * script with `exit $LASTEXITCODE`; it is a no-op when the script already
+ * exited, and `$LASTEXITCODE` stays 0 when only cmdlets ran.
+ */
 export function shellInvocation(choice: ShellChoice, command: string): { file: string; args: string[] } {
+  const script = choice.commandPrefix ? `${choice.commandPrefix}${command}` : command
   return {
     file: choice.file,
-    args: [...choice.args, choice.commandPrefix ? `${choice.commandPrefix}${command}` : command],
+    args: [...choice.args, choice.dialect === 'powershell' ? `${script}\n exit $LASTEXITCODE` : script],
   }
 }
 
@@ -543,7 +551,7 @@ export const BashTool = {
       return {
         content: '[工具错误] 命令被用户中断\n退出码: 1\n',
         isError: true,
-        meta: { exit_code: 1, end_reason: 'cancelled', files: [], duration_ms: 0, evidence_complete: true },
+        meta: { exit_code: 1, end_reason: 'cancelled', files: [], duration_ms: 0, evidence_complete: false },
         errorIdentity: { name: 'bash', code: 'cancelled' },
       }
     }
@@ -583,6 +591,7 @@ export const BashTool = {
       let settled = false
       let ended = 'completed'
       let error: string | null = null
+      let captureOverflow = false
       const pendingStream: { stream: string; text: string }[] = []
       let flushTimer: NodeJS.Timeout | null = null
       let timer: NodeJS.Timeout | null = null
@@ -602,7 +611,10 @@ export const BashTool = {
       }
 
       const append = (stream: 'stdout' | 'stderr', text: string) => {
-        if (stdout.length + stderr.length > MAX_CAPTURE_CHARS) return
+        if (stdout.length + stderr.length > MAX_CAPTURE_CHARS) {
+          captureOverflow = true
+          return
+        }
         if (stream === 'stdout') stdout += text
         else stderr += text
         const last = pendingStream[pendingStream.length - 1]
@@ -631,12 +643,20 @@ export const BashTool = {
         if (error) content += `[工具错误] ${error}\n`
         content += `退出码: ${exitCode ?? -1}\n${stdout}`
         if (stderr) content += `\n--- stderr ---\n${stderr}`
+        if (captureOverflow) {
+          content += `\n\n[输出超过 ${MAX_CAPTURE_CHARS} 字符的捕获上限,后续内容未记录;请缩小命令输出范围,或重定向到文件后用文件工具读取]`
+        }
+        if (!error && ended === 'completed' && exitCode !== null && exitCode !== 0) {
+          content += '\n\n(退出码非 0:先读 stderr 与末尾输出定位原因;修正命令或输入后重试,不要原样重试同一命令。)'
+        }
         const meta = {
           exit_code: exitCode,
           end_reason: ended,
           files: [],
           duration_ms: durationMs,
-          evidence_complete: true,
+          // A timeout/cancel/spawn failure or a capture cap means the model
+          // did not see the complete result; never report it as verified.
+          evidence_complete: ended === 'completed' && !captureOverflow,
         }
         if (error && ended !== 'completed') {
           resolve({ content, isError: true, meta, errorIdentity: { name: 'bash', code: ended } })

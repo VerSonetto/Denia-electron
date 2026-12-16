@@ -189,11 +189,15 @@ test('a git-bash launcher resolves to its sibling bin/bash.exe', () => {
   assert.deepEqual(choice?.args, ['-lc'])
 })
 
-test('PowerShell commands carry a UTF-8 preamble; other shells do not', () => {
+test('PowerShell commands carry a UTF-8 preamble and preserve native exit codes', () => {
   const powershell = shellFromExecutable('powershell.exe')
   assert.match(powershell.commandPrefix, /Out-File:Encoding/)
   const call = shellInvocation(powershell, 'echo hi > out.txt')
-  assert.equal(call.args.at(-1), `${powershell.commandPrefix}echo hi > out.txt`)
+  assert.equal(
+    call.args.at(-1),
+    `${powershell.commandPrefix}echo hi > out.txt\n exit $LASTEXITCODE`,
+    'PowerShell must not turn a native exit 1..N into its own generic exit 1',
+  )
 
   const cmd = shellInvocation(shellFromExecutable('cmd.exe'), 'dir')
   assert.equal(cmd.args.at(-1), 'dir')
